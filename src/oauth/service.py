@@ -20,7 +20,22 @@ def auth_status(ep) -> str:
     provider = get_provider_for_ep(ep)
     if not provider:
         return "missing"
-    return provider.auth_status(load_tokens(ep))
+    tokens = load_tokens(ep)
+    if not tokens or not tokens.get("access"):
+        return "missing"
+    import time
+
+    from src.oauth_providers.base import SAFETY_MARGIN_MS
+
+    now_ms = int(time.time() * 1000)
+    expires = tokens.get("expires") or 0
+    if expires < now_ms + SAFETY_MARGIN_MS and tokens.get("refresh"):
+        try:
+            ensure_valid_tokens(ep.id)
+            tokens = load_tokens(ep) or tokens
+        except Exception:
+            pass
+    return provider.auth_status(tokens)
 
 
 def ensure_valid_tokens(ep_id: str) -> Dict[str, Any]:

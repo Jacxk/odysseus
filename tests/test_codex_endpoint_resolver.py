@@ -1,5 +1,11 @@
 """Codex-specific endpoint_resolver tests."""
-from src.endpoint_resolver import build_chat_url, build_endpoint_headers
+from unittest.mock import patch
+
+from src.endpoint_resolver import (
+    build_chat_url,
+    build_endpoint_headers,
+    refresh_oauth_request_headers,
+)
 from src.oauth_providers.codex.provider import RESPONSES_URL
 
 
@@ -39,3 +45,33 @@ def test_build_endpoint_headers_codex_oauth():
     assert h["Authorization"] == "Bearer tok"
     assert h["chatgpt-account-id"] == "acct-1"
     assert h["_odysseus_endpoint_id"] == "ep1"
+
+
+def test_refresh_oauth_request_headers_replaces_stale_session_bearer():
+    import json
+
+    ep = _FakeEp(
+        auth_type="copilot_oauth",
+        base_url="https://api.individual.githubcopilot.com",
+        oauth_tokens=json.dumps(
+            {"access": "fresh-token", "refresh": "gho_x", "expires": 9_999_999_999_999}
+        ),
+        id="ep-copilot",
+    )
+    stale = {
+        "Authorization": "Bearer stale-token",
+        "_odysseus_endpoint_id": "ep-copilot",
+        "Copilot-Integration-Id": "vscode-chat",
+    }
+    fresh_tokens = {"access": "fresh-token", "refresh": "gho_x", "expires": 9_999_999_999_999}
+
+    with patch("src.oauth.storage.get_endpoint", return_value=ep), patch(
+        "src.oauth.service.ensure_valid_tokens", return_value=fresh_tokens
+    ):
+        out = refresh_oauth_request_headers(
+            stale,
+            url="https://api.individual.githubcopilot.com/chat/completions",
+        )
+    assert out["Authorization"] == "Bearer fresh-token"
+    assert out["_odysseus_endpoint_id"] == "ep-copilot"
+    assert stale["Authorization"] == "Bearer stale-token"

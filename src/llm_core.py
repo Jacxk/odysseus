@@ -293,6 +293,7 @@ def _provider_label(url: str) -> str:
     if "together.xyz" in u or "together.ai" in u: return "Together"
     if "fireworks.ai" in u: return "Fireworks"
     if "ollama" in u or ":11434" in u: return "Ollama"
+    if "githubcopilot.com" in u: return "GitHub Copilot"
     if "localhost" in u or "127.0.0.1" in u: return "local endpoint"
     try:
         from urllib.parse import urlparse
@@ -328,6 +329,16 @@ def _format_upstream_error(status: int, body: bytes | str, url: str) -> str:
         detail = (body or "").strip()[:240]
 
     if status in (401, 403):
+        u_low = (url or "").lower()
+        oauth_provider = "githubcopilot.com" in u_low or "chatgpt.com" in u_low
+        if oauth_provider:
+            msg = f"{provider} rejected the sign-in"
+            if status == 403:
+                msg = f"{provider} denied access (403)"
+            if detail:
+                msg += f" — {detail}"
+            msg += f". Open Settings → Model Endpoints → {provider} and sign in again."
+            return msg
         msg = f"{provider} rejected the API key"
         if status == 403:
             msg = f"{provider} denied access (403)"

@@ -214,29 +214,16 @@ def refresh_oauth_request_headers(
     url: Optional[str] = None,
     session_id: Optional[str] = None,
 ) -> Dict[str, str]:
-    """Refresh OAuth headers only when missing or the stored token is expired."""
-    import time
+    """Return up-to-date OAuth headers for the resolved endpoint.
 
-    from src.oauth.storage import load_tokens
-    from src.oauth_providers.base import SAFETY_MARGIN_MS
-
+    Always rebuilds from stored tokens so chat requests do not reuse a stale
+    Bearer copied into the session when the DB token was refreshed elsewhere
+    (e.g. model list / admin probe).
+    """
     h: Dict[str, str] = dict(headers) if isinstance(headers, dict) else {}
     ep = _resolve_oauth_endpoint(h, url)
     if not ep:
         return h
-
-    auth = _authorization_header_value(h)
-    if not auth or auth in ("Bearer", "token"):
-        try:
-            return _fetch_fresh_oauth_headers(ep, session_id)
-        except Exception:
-            return h
-
-    tokens = load_tokens(ep)
-    if tokens and tokens.get("access"):
-        now_ms = int(time.time() * 1000)
-        if (tokens.get("expires") or 0) >= now_ms + SAFETY_MARGIN_MS:
-            return h
 
     try:
         return _fetch_fresh_oauth_headers(ep, session_id)

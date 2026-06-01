@@ -634,7 +634,11 @@ def setup_model_routes(model_discovery):
         finally:
             db.close()
 
+        seen_ep_ids: set = set()
         for ep in endpoints:
+            if ep.id in seen_ep_ids:
+                continue
+            seen_ep_ids.add(ep.id)
             base = _normalize_base(ep.base_url)
             auth_type = getattr(ep, "auth_type", None) or "api_key"
             provider = _detect_provider(base)

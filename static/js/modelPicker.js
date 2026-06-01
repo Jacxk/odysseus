@@ -34,6 +34,8 @@ function _handlePickerKeydown(e, listEl, itemSelector, closeFn) {
 // Dependencies injected via initModelPicker()
 let _deps = null;
 let _autoSelectingDefault = false;
+let _pickerInitialized = false;
+let _populateGen = 0;
 
 function _modelExists(modelId, url) {
   if (!modelId || !window.modelsModule || !window.modelsModule.getCachedItems) return false;
@@ -63,6 +65,8 @@ export function initModelPicker(deps) {
 }
 
 function _initModelPickerDropdown() {
+  if (_pickerInitialized) return;
+  _pickerInitialized = true;
   const wrap = document.getElementById('model-picker-wrap');
   const btn = document.getElementById('model-picker-btn');
   const menu = document.getElementById('model-picker-menu');
@@ -131,30 +135,40 @@ function _initModelPickerDropdown() {
     } catch (_) { /* leave stale data; picker still works */ }
   }
 
-  async function _getAllModels() {
-    if (window.modelsModule?.refreshModels) {
+  async function _getAllModels({ skipRefresh = false } = {}) {
+    if (!skipRefresh && window.modelsModule?.refreshModels) {
       try { await window.modelsModule.refreshModels(true); } catch (_) {}
     }
     const items = (window.modelsModule && window.modelsModule.getCachedItems) ? window.modelsModule.getCachedItems() : [];
     const result = [];
-    const seen = new Set();
+    const seenModels = new Set();
+    const seenEndpoints = new Set();
+    const liveEndpointKeys = new Set();
+    items.forEach(item => {
+      if (!item.offline) liveEndpointKeys.add(String(item.endpoint_id || item.url || ''));
+    });
+    const multiEndpoint = liveEndpointKeys.size > 1;
     items.forEach(item => {
       if (item.offline) return;
+      const epKey = String(item.endpoint_id || item.url || '');
+      if (seenEndpoints.has(epKey)) return;
+      seenEndpoints.add(epKey);
       const allModels = (item.models || []).concat(item.models_extra || []);
       const allDisplay = (item.models_display || []).concat(item.models_extra_display || []);
       // Mark local endpoints whose live probe failed.
       const probeResult = item.endpoint_id ? _localProbe[item.endpoint_id] : null;
       const isLocalDead = !!(probeResult && probeResult.alive === false);
       allModels.forEach((mid, i) => {
-        // Deduplicate by model ID — prefer DB endpoints over env-discovered
-        if (seen.has(mid)) return;
-        seen.add(mid);
+        // Deduplicate by model ID — prefer first endpoint bucket in /api/models order
+        if (seenModels.has(mid)) return;
+        seenModels.add(mid);
         result.push({
           mid,
           display: (allDisplay[i] || mid).split('/').pop(),
           url: item.url,
           endpointId: item.endpoint_id,
           epName: item.endpoint_name || '',
+          showEpName: multiEndpoint,
           stale: isLocalDead,
           staleReason: isLocalDead ? (probeResult.error || 'not responding') : '',
         });
@@ -163,9 +177,10 @@ function _initModelPickerDropdown() {
     return sortModelObjects(result);
   }
 
-  async function _populate(filter) {
-    listEl.innerHTML = '';
-    const all = await _getAllModels();
+  async function _populate(filter, { skipRefresh = false } = {}) {
+    const gen = ++_populateGen;
+    const all = await _getAllModels({ skipRefresh });
+    if (gen !== _populateGen) return;
     const q = (filter || '').toLowerCase();
     const hasAnyModel = all.length > 0;
     listEl.classList.toggle('is-empty', !hasAnyModel);
@@ -191,11 +206,12 @@ function _initModelPickerDropdown() {
     sortModelObjects(favModels).forEach(function(m, i) { favModels[i] = m; });
     sortModelObjects(restModels).forEach(function(m, i) { restModels[i] = m; });
 
+    const frag = document.createDocumentFragment();
     function _addSection(label) {
       const el = document.createElement('div');
       el.className = 'mp-section-label';
       el.textContent = label;
-      listEl.appendChild(el);
+      frag.appendChild(el);
     }
     function _addRow(m) {
       const row = document.createElement('div');
@@ -226,12 +242,14 @@ function _initModelPickerDropdown() {
       }
       const epSpan = document.createElement('span');
       epSpan.className = 'model-switch-ep';
-      // Don't show endpoint name if it matches the model name (local self-hosted)
-      const _epDisplay = m.epName && !m.display.toLowerCase().includes(m.epName.toLowerCase().split('/').pop()) ? m.epName : '';
+      // Hide endpoint suffix when only one provider is connected (avoids "Codex" twice per row).
+      const _epDisplay = m.showEpName && m.epName && !m.display.toLowerCase().includes(m.epName.toLowerCase().split('/').pop())
+        ? m.epName
+        : '';
       epSpan.textContent = _epDisplay;
       row.appendChild(epSpan);
       row.addEventListener('click', () => _pick(m));
-      listEl.appendChild(row);
+      frag.appendChild(row);
     }
 
     if (favModels.length > 0) {
@@ -242,16 +260,15 @@ function _initModelPickerDropdown() {
       if (favModels.length > 0) _addSection('All models');
       restModels.forEach(_addRow);
     }
-    if (listEl.children.length === 0) {
+    if (frag.childNodes.length === 0) {
+      if (!hasAnyModel) return;
       const empty = document.createElement('div');
       empty.className = 'model-switch-empty';
-      if (hasAnyModel) {
-        empty.textContent = 'No matching models';
-      } else {
-        return;
-      }
-      listEl.appendChild(empty);
+      empty.textContent = 'No matching models';
+      frag.appendChild(empty);
     }
+    if (gen !== _populateGen) return;
+    listEl.replaceChildren(frag);
   }
 
   async function _pick(m) {
@@ -355,18 +372,14 @@ function _initModelPickerDropdown() {
     if (menu.classList.contains('hidden') || menu.classList.contains('closing')) {
       // Force-clear any in-progress close animation
       menu.classList.remove('closing', 'hidden');
-      await _populate('');
-      if (window.modelsModule && window.modelsModule.refreshModels) {
-        window.modelsModule.refreshModels(true).then(() => {
-          if (!menu.classList.contains('hidden')) void _populate(search.value || '');
-          updateModelPicker();
-        }).catch(() => {});
+      if (window.modelsModule?.refreshModels) {
+        try { await window.modelsModule.refreshModels(true); } catch (_) {}
       }
-      // Kick off a local-endpoint probe — when it returns, re-render
-      // the list so stale local servers get dimmed. Cloud entries
-      // aren't probed; they stay visible.
+      await _populate('', { skipRefresh: true });
+      updateModelPicker();
+      // Re-render after background refresh/probe — serialized via _populateGen.
       _refreshLocalProbe().then(() => {
-        if (!menu.classList.contains('hidden')) void _populate(search.value || '');
+        if (!menu.classList.contains('hidden')) void _populate(search.value || '', { skipRefresh: true });
       });
       if (window.innerWidth >= 768) search.focus();
       // Hide scroll button so it doesn't overlap
@@ -377,7 +390,7 @@ function _initModelPickerDropdown() {
     }
   });
 
-  search.addEventListener('input', () => { void _populate(search.value); });
+  search.addEventListener('input', () => { void _populate(search.value, { skipRefresh: true }); });
   search.addEventListener('click', (e) => e.stopPropagation());
   search.addEventListener('keydown', (e) => {
     _handlePickerKeydown(e, listEl, '.model-switch-item', _close);
