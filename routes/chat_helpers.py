@@ -311,14 +311,29 @@ def resolve_session_auth(sess, session_id: str):
         return
 
     try:
-        from src.endpoint_resolver import build_headers
+        from src.endpoint_resolver import (
+            build_chat_url,
+            build_endpoint_headers,
+            build_headers,
+            _find_oauth_endpoint_for_url,
+        )
+        from src.oauth_providers import registry
         db = SessionLocal()
         try:
+            ep = None
             domain = sess.endpoint_url.split("//")[1].split("/")[0] if "//" in sess.endpoint_url else ""
             if domain:
                 ep = db.query(ModelEndpoint).filter(ModelEndpoint.base_url.contains(domain)).first()
-                if ep and ep.api_key:
+            if not ep and sess.endpoint_url:
+                ep = _find_oauth_endpoint_for_url(sess.endpoint_url)
+            if ep:
+                auth_type = (getattr(ep, "auth_type", None) or "api_key").strip()
+                if registry.is_oauth_auth_type(auth_type):
+                    sess.headers = build_endpoint_headers(ep, session_id=session_id)
+                    sess.endpoint_url = build_chat_url(ep.base_url, auth_type)
+                elif ep.api_key:
                     sess.headers = build_headers(ep.api_key, ep.base_url)
+                if sess.headers:
                     db.query(DBSession).filter(DBSession.id == session_id).update(
                         {"headers": json.dumps(sess.headers)}
                     )

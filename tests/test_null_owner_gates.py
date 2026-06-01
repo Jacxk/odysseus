@@ -27,7 +27,6 @@ from unittest.mock import MagicMock
 for _stub in [
     "core.database",
     "core.auth",
-    "src.endpoint_resolver",
 ]:
     if _stub not in sys.modules:
         m = types.ModuleType(_stub)

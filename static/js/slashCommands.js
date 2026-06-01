@@ -20,11 +20,13 @@ import documentModule from './document.js';
 import settingsModule from './settings.js';
 import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js';
+import * as oauthSetup from './oauthSetup.js';
 
 // ── Module state ──────────────────────────────────────────────────────
 
 let API_BASE = '';
 let setupMode = false;
+let _setupAwaitingOAuth = false;
 let pendingSetupApiKey = '';
 let pendingSetupProvider = null;
 let setupIntroShown = false;
@@ -54,9 +56,15 @@ const SETUP_PROVIDER_URLS = {
   google: { name: 'Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai' },
 };
 const SETUP_PROVIDER_NAMES = ['deepseek', 'openai', 'openrouter', 'xai', 'anthropic', 'groq', 'gemini'];
-const SETUP_PROVIDER_HINT = SETUP_PROVIDER_NAMES.slice(0, -1).join(', ') + ', or ' + SETUP_PROVIDER_NAMES[SETUP_PROVIDER_NAMES.length - 1];
+const SETUP_OAUTH_NAMES = oauthSetup.setupOAuthAliasesForGuide();
+const SETUP_ALL_PROVIDER_HINT = [
+  ...SETUP_PROVIDER_NAMES,
+  ...SETUP_OAUTH_NAMES,
+].slice(0, -1).join(', ') + ', or ' + [...SETUP_PROVIDER_NAMES, ...SETUP_OAUTH_NAMES].slice(-1)[0];
+const SETUP_PROVIDER_HINT = SETUP_ALL_PROVIDER_HINT;
 const SETUP_LOCAL_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px;"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>';
 const SETUP_API_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px;"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+const SETUP_OAUTH_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px;"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>';
 const SETUP_SETTINGS_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
 
 function _setupProviderFromInput(input) {
@@ -85,6 +93,8 @@ function _extractSetupProviderCredential(input) {
     ['deepseek ai', 'deepseek'], ['deepseek', 'deepseek'],
     ['open router', 'openrouter'], ['openrouter', 'openrouter'],
     ['open ai', 'openai'], ['openai', 'openai'], ['chatgpt', 'openai'],
+    ['codex', 'codex'], ['chatgpt codex', 'codex'], ['chatgptcodex', 'codex'],
+    ['copilot', 'copilot'], ['github copilot', 'copilot'], ['github', 'copilot'],
     ['anthropic', 'anthropic'], ['claude', 'anthropic'],
     ['groq', 'groq'],
     ['google', 'gemini'], ['gemini', 'gemini'],
@@ -94,12 +104,50 @@ function _extractSetupProviderCredential(input) {
     const re = new RegExp('(^|\\s|[,;:])(' + alias.replace(/\s+/g, '\\s+') + ')(?=$|\\s|[,;:])', 'i');
     const match = raw.match(re);
     if (!match) continue;
-    const provider = SETUP_PROVIDER_URLS[key];
     const credential = raw.replace(match[0], match[1] || '').replace(/^[\s,;:]+|[\s,;:]+$/g, '');
+    if (key === 'codex' || key === 'copilot') {
+      return { provider: { name: key }, credential };
+    }
+    const provider = SETUP_PROVIDER_URLS[key];
     return { provider, credential };
   }
   return null;
 }
+
+async function _tryStartSetupOAuth(input) {
+  try {
+    await oauthSetup.fetchOAuthProviders();
+  } catch {
+    return false;
+  }
+  const oauthId = oauthSetup.resolveOAuthProviderId(input);
+  if (!oauthId) return false;
+  const label = (oauthSetup.getOAuthManifestMap()[oauthId] || {}).display_name || oauthId;
+  _addMessage('user', label);
+  setupMode = false;
+  _setupAwaitingOAuth = true;
+  await typewriterReply(`Starting ${label} sign-in…`);
+  const result = await oauthSetup.startOAuthProvider(oauthId);
+  if (!result.ok) {
+    _setupAwaitingOAuth = false;
+    await typewriterReply(result.error || 'OAuth sign-in failed.');
+    return true;
+  }
+  if (result.flow === 'device') {
+    await typewriterReply('Use the sign-in dialog to authorize, then wait for confirmation.');
+  } else {
+    await typewriterReply('Finish sign-in in your browser, then paste the callback URL in the dialog.');
+  }
+  return true;
+}
+
+document.addEventListener('odysseus:oauth-connected', async (e) => {
+  if (!_setupAwaitingOAuth) return;
+  _setupAwaitingOAuth = false;
+  const d = e.detail || {};
+  const name = d.displayName || d.providerId || 'OAuth';
+  await typewriterReply(`Connected ${name}. Pick a model from the header menu and start chatting.`);
+});
 
 function _clearSetupGuideMessages() {
   Storage.remove('odysseus-setup-guide-messages');
@@ -133,9 +181,8 @@ function _setupReply(text, remember = true) {
 }
 
 function _showSetupEndpointChoices() {
-  const providers = SETUP_PROVIDER_NAMES.map(name =>
-    '<span>' + name + '</span>'
-  ).join(', ');
+  const apiProviders = SETUP_PROVIDER_NAMES.map(name => '<span>' + name + '</span>').join(', ');
+  const oauthProviders = SETUP_OAUTH_NAMES.map(name => '<span>' + name + '</span>').join(', ');
   return slashReply(
     '<div class="setup-guide-no-censor" style="display:grid;gap:10px;">' +
       '<div>' +
@@ -152,7 +199,13 @@ function _showSetupEndpointChoices() {
         '<div style="font-weight:700;margin-bottom:6px;">' + SETUP_API_ICON + 'API setup</div>' +
         '<div>Paste provider name then API key (example):</div>' +
         '<pre style="margin:4px 0 0;"><code>deepseek sk-...</code></pre>' +
-        '<div style="margin-top:8px;font-size:1em;"><span>Supported providers:</span><br>' + providers + '</div>' +
+        '<div style="margin-top:8px;font-size:1em;"><span>Supported providers:</span><br>' + apiProviders + '</div>' +
+      '</div>' +
+      '<div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:color-mix(in srgb,var(--bg) 88%,var(--fg) 12%);">' +
+        '<div style="font-weight:700;margin-bottom:6px;">' + SETUP_OAUTH_ICON + 'Subscription OAuth</div>' +
+        '<div>Type a provider name in chat to open sign-in:</div>' +
+        '<pre style="margin:4px 0 0;"><code>codex</code> or <code>copilot</code></pre>' +
+        '<div style="margin-top:8px;font-size:1em;"><span>Available:</span><br>' + oauthProviders + '</div>' +
       '</div>' +
     '</div>'
   );
@@ -183,7 +236,11 @@ function _showSetupEndpointChoicesStreamed(options = {}) {
       text: 'deepseek sk-...',
       copyText: 'deepseek sk-...',
     },
-    { kind: 'p', html: '<strong>Supported providers:</strong><br>' + SETUP_PROVIDER_NAMES.join(', ') },
+    { kind: 'p', html: '<strong>API providers:</strong><br>' + SETUP_PROVIDER_NAMES.join(', ') },
+    { kind: 'heading', html: SETUP_OAUTH_ICON + 'Subscription OAuth' },
+    { kind: 'p', text: 'Type a provider name in chat to open sign-in (example):' },
+    { kind: 'code', text: 'codex', copyText: 'codex' },
+    { kind: 'p', html: '<strong>OAuth:</strong> ' + SETUP_OAUTH_NAMES.join(', ') },
   ];
   return typewriterBlocksReply(blocks, { gap: '4px', bodyClass: 'setup-guide-no-censor', interval: 3 });
 }
@@ -204,7 +261,7 @@ async function _hasConfiguredModels() {
 }
 
 function _setupProviderPrompt() {
-  const chips = SETUP_PROVIDER_NAMES.map(name =>
+  const chips = [...SETUP_PROVIDER_NAMES, ...SETUP_OAUTH_NAMES].map(name =>
     '<span style="font-weight:650;">' + name + '</span>'
   ).join('  ');
   slashReply('<b>Supported providers:</b><br>' + chips);
@@ -567,6 +624,8 @@ async function handleSetupInput(input) {
   const isUrl = /^https?:\/\//i.test(input) || /^(\d{1,3}\.){1,3}\d{1,3}/i.test(input) || /^localhost/i.test(input);
   _showSetupUserBubble(input, isUrl);
 
+  if (await _tryStartSetupOAuth(input)) return;
+
   const paired = _extractSetupProviderCredential(input);
   if (paired && paired.provider) {
     if (paired.credential) {
@@ -617,8 +676,10 @@ async function handleSetupWizard(mode, input) {
       return;
     }
     const paired = _extractSetupProviderCredential(input);
+    if (paired?.provider && await _tryStartSetupOAuth(paired.provider.name || input)) return;
     const provider = paired?.provider || _setupProviderFromInput(input);
     if (!provider) {
+      if (await _tryStartSetupOAuth(input)) return;
       _addMessage('user', input);
       setupMode = false;
       await _setupReply('Provider not recognised. Try ' + SETUP_PROVIDER_HINT + '. Type /setup endpoint to try again.');
@@ -4687,6 +4748,19 @@ async function _cmdSetup(args, ctx) {
       return _showSetupEndpointGuide({ simple: true, instant: true });
     }
 
+    if (topic === 'oauth') {
+      _clearSetupGuideMessages();
+      try {
+        const list = await oauthSetup.fetchOAuthProviders();
+        const names = list.map(p => p.display_name || p.id).join(', ') || SETUP_OAUTH_NAMES.join(', ');
+        await typewriterReply(`Subscription OAuth: type ${SETUP_OAUTH_NAMES.join(' or ')} in chat to sign in.\n\nAvailable: ${names}`);
+      } catch {
+        await typewriterReply(`Subscription OAuth: type ${SETUP_OAUTH_NAMES.join(' or ')} in chat to sign in.`);
+      }
+      setupMode = 'endpoint-provider-first';
+      return true;
+    }
+
     if (topic === 'theme' || topic === 'themes') {
       const tm = themeModule;
       const presets = tm && tm.THEMES ? Object.keys(tm.THEMES) : [];
@@ -4741,7 +4815,7 @@ async function _cmdSetup(args, ctx) {
     }
 
     // Unknown topic — hint
-    await typewriterReply(`I don't have a setup wizard for "${topic}" yet. Try: endpoint, theme, memory, or features.`);
+    await typewriterReply(`I don't have a setup wizard for "${topic}" yet. Try: endpoint, oauth, theme, memory, or features.`);
     return true;
   }
 

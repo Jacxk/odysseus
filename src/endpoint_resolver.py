@@ -16,6 +16,8 @@ from src.llm_core import _detect_provider
 
 logger = logging.getLogger(__name__)
 
+CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
+
 # Model-name substrings that are NOT chat/generation models. When an endpoint
 # has no explicit model configured we pick the first CHAT model from its list —
 # never an embedding/tts/etc. (an OpenAI-style endpoint often lists
@@ -113,14 +115,154 @@ def _anthropic_api_root(base: str) -> str:
     return base
 
 
-def build_chat_url(base: str) -> str:
+def build_chat_url(base: str, auth_type: Optional[str] = None) -> str:
     """Return the correct chat endpoint URL for a given base."""
+    from src.oauth_providers import registry
+
     base = resolve_url(base)
+    if auth_type and registry.is_oauth_auth_type(auth_type):
+        return registry.get(auth_type).resolve_chat_url(base)
     provider = _detect_provider(base)
     host = urlparse(base).hostname or ""
     if provider == "anthropic" or host.endswith("anthropic.com"):
         return _anthropic_api_root(base) + "/v1/messages"
     return base + "/chat/completions"
+
+
+def _find_oauth_endpoint_for_url(url: str) -> Optional[ModelEndpoint]:
+    """Resolve OAuth model endpoint from a chat/completions URL."""
+    from src.oauth_providers import registry
+
+    if not url:
+        return None
+    host = (urlparse(url).hostname or "").lower()
+    db = SessionLocal()
+    try:
+        for ep in db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True).all():
+            auth_type = (getattr(ep, "auth_type", None) or "api_key").strip()
+            if not registry.is_oauth_auth_type(auth_type):
+                continue
+            base = (getattr(ep, "base_url", None) or "").lower()
+            if not base:
+                continue
+            base_host = (urlparse(base).hostname or base).lower()
+            if base in url.lower() or (host and (host in base or host in base_host or base_host in host)):
+                return ep
+    finally:
+        db.close()
+    return None
+
+
+def _resolve_oauth_endpoint(
+    headers: Optional[Dict[str, str]],
+    url: Optional[str] = None,
+) -> Optional[ModelEndpoint]:
+    from src.oauth.storage import get_endpoint
+    from src.oauth_providers import registry
+
+    h = headers if isinstance(headers, dict) else {}
+    ep_id = h.get("_odysseus_endpoint_id")
+    ep = get_endpoint(ep_id) if ep_id else None
+    if not ep and url:
+        ep = _find_oauth_endpoint_for_url(url)
+    if not ep:
+        return None
+    auth_type = (getattr(ep, "auth_type", None) or "api_key").strip()
+    if not registry.is_oauth_auth_type(auth_type):
+        return None
+    return ep
+
+
+def _authorization_header_value(headers: Dict[str, str]) -> str:
+    return (headers.get("Authorization") or headers.get("authorization") or "").strip()
+
+
+def _fetch_fresh_oauth_headers(ep, session_id: Optional[str] = None) -> Dict[str, str]:
+    from src.oauth.service import ensure_valid_tokens
+    from src.oauth_providers import registry
+
+    auth_type = (getattr(ep, "auth_type", None) or "api_key").strip()
+    tokens = ensure_valid_tokens(ep.id)
+    provider = registry.get(auth_type)
+    fresh = provider.build_headers(tokens, session_id)
+    fresh["_odysseus_endpoint_id"] = ep.id
+    return fresh
+
+
+def refresh_oauth_request_headers(
+    headers: Optional[Dict[str, str]],
+    *,
+    url: Optional[str] = None,
+    session_id: Optional[str] = None,
+) -> Dict[str, str]:
+    """Refresh OAuth headers only when missing or the stored token is expired."""
+    import time
+
+    from src.oauth.storage import load_tokens
+    from src.oauth_providers.base import SAFETY_MARGIN_MS
+
+    h: Dict[str, str] = dict(headers) if isinstance(headers, dict) else {}
+    ep = _resolve_oauth_endpoint(h, url)
+    if not ep:
+        return h
+
+    auth = _authorization_header_value(h)
+    if not auth or auth in ("Bearer", "token"):
+        try:
+            return _fetch_fresh_oauth_headers(ep, session_id)
+        except Exception:
+            return h
+
+    tokens = load_tokens(ep)
+    if tokens and tokens.get("access"):
+        now_ms = int(time.time() * 1000)
+        if (tokens.get("expires") or 0) >= now_ms + SAFETY_MARGIN_MS:
+            return h
+
+    try:
+        return _fetch_fresh_oauth_headers(ep, session_id)
+    except Exception:
+        return h
+
+
+def outbound_llm_headers(headers: Optional[Dict[str, str]]) -> Dict[str, str]:
+    """Headers safe to send upstream (strip internal Odysseus keys)."""
+    if not isinstance(headers, dict):
+        return {}
+    out = dict(headers)
+    out.pop("_odysseus_endpoint_id", None)
+    return out
+
+
+def build_endpoint_headers(ep, session_id: Optional[str] = None) -> Dict[str, str]:
+    """Build request headers from a ModelEndpoint row (api key or OAuth)."""
+    from src.oauth.service import auth_status as oauth_auth_status
+    from src.oauth_providers import registry
+
+    auth_type = (getattr(ep, "auth_type", None) or "api_key").strip()
+    if registry.is_oauth_auth_type(auth_type):
+        if oauth_auth_status(ep) == "missing":
+            return {"_odysseus_endpoint_id": ep.id}
+        import time
+
+        from src.oauth.storage import load_tokens
+        from src.oauth.service import ensure_valid_tokens
+        from src.oauth_providers.base import SAFETY_MARGIN_MS
+
+        tokens = load_tokens(ep)
+        if not tokens or not tokens.get("access"):
+            return {"_odysseus_endpoint_id": ep.id}
+        now_ms = int(time.time() * 1000)
+        if (tokens.get("expires") or 0) < now_ms + SAFETY_MARGIN_MS:
+            try:
+                tokens = ensure_valid_tokens(ep.id)
+            except Exception:
+                return {"_odysseus_endpoint_id": ep.id}
+        provider = registry.get(auth_type)
+        headers = provider.build_headers(tokens, session_id)
+        headers["_odysseus_endpoint_id"] = ep.id
+        return headers
+    return build_headers(getattr(ep, "api_key", None), ep.base_url)
 
 
 def build_headers(api_key: Optional[str], base: str) -> Dict[str, str]:
@@ -198,13 +340,14 @@ def resolve_endpoint(
             return fallback_url, fallback_model, fallback_headers
 
         base = normalize_base(ep.base_url)
-        chat_url = build_chat_url(base)
-        headers = build_headers(ep.api_key, base)
+        auth_type = getattr(ep, "auth_type", None) or "api_key"
+        chat_url = build_chat_url(base, auth_type)
+        headers = build_endpoint_headers(ep)
 
         # If no model specified, try to pick the first from endpoint's cached list
-        if not model and hasattr(ep, 'models') and ep.models:
+        if not model and getattr(ep, "cached_models", None):
             try:
-                models = json.loads(ep.models) if isinstance(ep.models, str) else ep.models
+                models = json.loads(ep.cached_models) if isinstance(ep.cached_models, str) else ep.cached_models
                 if models:
                     model = _first_chat_model(models)
             except Exception:
@@ -237,12 +380,13 @@ def resolve_endpoint_by_id(
         if not ep:
             return None
         base = normalize_base(ep.base_url)
-        chat_url = build_chat_url(base)
-        headers = build_headers(ep.api_key, base)
+        auth_type = getattr(ep, "auth_type", None) or "api_key"
+        chat_url = build_chat_url(base, auth_type)
+        headers = build_endpoint_headers(ep)
         m = (model or "").strip()
-        if not m and getattr(ep, "models", None):
+        if not m and getattr(ep, "cached_models", None):
             try:
-                models = json.loads(ep.models) if isinstance(ep.models, str) else ep.models
+                models = json.loads(ep.cached_models) if isinstance(ep.cached_models, str) else ep.cached_models
                 if models:
                     m = _first_chat_model(models) or ""
             except Exception:

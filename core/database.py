@@ -330,6 +330,10 @@ class ModelEndpoint(TimestampMixin, Base):
     # is the historical default. When non-null, the model picker only shows
     # the endpoint to that user (admins always see everything).
     owner = Column(String, nullable=True, index=True)
+    # "api_key" (default) or "codex_oauth" for ChatGPT subscription auth.
+    auth_type = Column(String, nullable=True, default="api_key")
+    # Encrypted JSON: {access, refresh, expires, account_id, email?}
+    oauth_tokens = Column(EncryptedText, nullable=True)
 
 class McpServer(TimestampMixin, Base):
     """Admin-configured MCP (Model Context Protocol) tool servers."""
@@ -804,6 +808,31 @@ def _migrate_add_task_run_model_column():
         conn.close()
     except Exception as e:
         logging.getLogger(__name__).warning(f"task_runs model migration failed: {e}")
+
+def _migrate_add_codex_oauth_columns():
+    """Add auth_type and oauth_tokens columns to model_endpoints."""
+    import sqlite3
+    db_path = DATABASE_URL.replace("sqlite:///", "")
+    if not os.path.exists(db_path):
+        return
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.execute("PRAGMA table_info(model_endpoints)")
+        columns = [row[1] for row in cursor.fetchall()]
+        if columns and "auth_type" not in columns:
+            conn.execute("ALTER TABLE model_endpoints ADD COLUMN auth_type TEXT DEFAULT 'api_key'")
+            conn.commit()
+            logging.getLogger(__name__).info("Migrated: added 'auth_type' column to model_endpoints")
+        cursor = conn.execute("PRAGMA table_info(model_endpoints)")
+        columns = [row[1] for row in cursor.fetchall()]
+        if columns and "oauth_tokens" not in columns:
+            conn.execute("ALTER TABLE model_endpoints ADD COLUMN oauth_tokens TEXT")
+            conn.commit()
+            logging.getLogger(__name__).info("Migrated: added 'oauth_tokens' column to model_endpoints")
+        conn.close()
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"codex oauth migration failed: {e}")
+
 
 def _migrate_add_supports_tools_column():
     """Add supports_tools column to model_endpoints if it doesn't exist."""
@@ -1496,6 +1525,7 @@ def init_db():
     _migrate_add_model_type_column()
     _migrate_add_model_endpoint_owner_column()
     _migrate_add_supports_tools_column()
+    _migrate_add_codex_oauth_columns()
     _migrate_add_task_run_model_column()
     _migrate_add_owner_column()
     _migrate_add_document_archived_column()

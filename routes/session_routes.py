@@ -225,19 +225,30 @@ def setup_session_routes(session_manager: SessionManager, config: dict, webhook_
             rag=str(rag).lower() == "true" if rag else False,
             owner=user,
         )
-        # Set auth headers for custom API-key endpoints
+        # Set auth headers from endpoint (API key or OAuth-backed)
         resolved_key = api_key.strip() if api_key else ""
-        if not resolved_key and endpoint_id and endpoint_id.strip():
+        if endpoint_id and endpoint_id.strip():
             from core.database import ModelEndpoint
+            from src.endpoint_resolver import build_endpoint_headers, build_chat_url
             _db = SessionLocal()
             try:
                 ep = _db.query(ModelEndpoint).filter(ModelEndpoint.id == endpoint_id.strip()).first()
-                if ep and ep.api_key:
-                    resolved_key = ep.api_key
+                if ep:
+                    auth_type = getattr(ep, "auth_type", None) or "api_key"
+                    # For OAuth endpoints, derive URL + headers from stored tokens.
+                    # For API-key endpoints, fall back to stored api_key when request didn't include one.
+                    session.endpoint_url = build_chat_url(ep.base_url, auth_type)
+                    session.headers = build_endpoint_headers(ep)
+                    if not resolved_key and ep.api_key:
+                        resolved_key = ep.api_key
+                    from src.oauth_providers import registry as _oauth_registry
+                    if resolved_key and not _oauth_registry.is_oauth_auth_type(auth_type):
+                        session.headers = {"Authorization": f"Bearer {resolved_key}"}
             finally:
                 _db.close()
-        if resolved_key:
+        elif resolved_key:
             session.headers = {"Authorization": f"Bearer {resolved_key}"}
+        if session.headers:
             session_manager.save_sessions()
         # Fire webhook (sync-safe)
         if webhook_manager:
@@ -286,15 +297,17 @@ def setup_session_routes(session_manager: SessionManager, config: dict, webhook_
         if model is not None and endpoint_url is not None:
             session.model = model
             session.endpoint_url = endpoint_url
-            # Update auth headers from the endpoint's stored API key
+            # Update auth headers from the endpoint's stored auth method
             if endpoint_id:
                 from core.database import ModelEndpoint
                 _db = SessionLocal()
                 try:
                     ep = _db.query(ModelEndpoint).filter(ModelEndpoint.id == endpoint_id).first()
-                    if ep and ep.api_key:
-                        from src.endpoint_resolver import build_headers
-                        session.headers = build_headers(ep.api_key, ep.base_url)
+                    if ep:
+                        from src.endpoint_resolver import build_endpoint_headers, build_chat_url
+                        auth_type = getattr(ep, "auth_type", None) or "api_key"
+                        session.endpoint_url = build_chat_url(ep.base_url, auth_type)
+                        session.headers = build_endpoint_headers(ep)
                 finally:
                     _db.close()
             # Persist to DB

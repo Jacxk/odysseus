@@ -140,6 +140,49 @@ ANTHROPIC_MODELS = [
     "claude-haiku-4-20250514", "claude-haiku-4", "claude-haiku-3-5-20241022", "claude-haiku-3-5",
 ]
 
+def _oauth_custom_transport(headers: Optional[Dict]):
+    """Return (transport, ep_id) if headers point at a custom OAuth provider."""
+    from src.oauth.storage import get_endpoint
+    from src.oauth_providers import registry
+
+    ep_id = (headers or {}).get("_odysseus_endpoint_id")
+    if not ep_id:
+        return None, None
+    ep = get_endpoint(ep_id)
+    if not ep:
+        return None, None
+    auth_type = (getattr(ep, "auth_type", None) or "api_key").strip()
+    if not registry.is_oauth_auth_type(auth_type):
+        return None, None
+    provider = registry.get(auth_type)
+    if getattr(provider, "transport_kind", "openai_chat") != "custom":
+        return None, None
+    transport = registry.get_transport(auth_type)
+    return transport, ep_id
+
+
+async def _dispatch_oauth_custom_call(
+    url, model, messages, headers, temperature, max_tokens, timeout, *, stream=False, tools=None
+):
+    transport, ep_id = _oauth_custom_transport(headers)
+    if not transport:
+        return None
+    if stream:
+        async def _gen():
+            async for chunk in transport.stream(
+                url, model, messages, headers=headers,
+                temperature=temperature, max_tokens=max_tokens, timeout=timeout,
+                endpoint_id=ep_id,
+            ):
+                yield chunk
+        return _gen()
+    return await transport.call_async(
+        url, model, messages, headers=headers,
+        temperature=temperature, max_tokens=max_tokens, timeout=timeout,
+        endpoint_id=ep_id,
+    )
+
+
 def _detect_provider(url: str) -> str:
     """Detect API provider from URL."""
     if "anthropic.com" in (url or ""):
@@ -407,7 +450,9 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: float = LL
         except Exception:
             headers = None
     if isinstance(headers, dict):
-        h.update(headers)
+        from src.endpoint_resolver import outbound_llm_headers, refresh_oauth_request_headers
+        headers = refresh_oauth_request_headers(headers, url=url)
+        h.update(outbound_llm_headers(headers))
 
     messages_copy = [msg.copy() for msg in messages]
 
@@ -538,15 +583,23 @@ async def llm_call_async(
         logger.debug(f"Returning cached response for key: {cache_key}")
         return cached_response
 
+    custom = await _dispatch_oauth_custom_call(
+        url, model, messages_copy, headers, temperature, max_tokens, timeout, stream=False,
+    )
+    if custom is not None:
+        _set_cached_response(cache_key, custom)
+        return custom
+
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
         payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens)
     else:
         target_url = url
+        from src.endpoint_resolver import outbound_llm_headers, refresh_oauth_request_headers
+        refreshed = refresh_oauth_request_headers(headers, url=url)
         h = {"Content-Type": "application/json"}
-        if headers:
-            h.update(headers)
+        h.update(outbound_llm_headers(refreshed))
         payload = {
             "model": model,
             "messages": messages_copy,
@@ -630,6 +683,14 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: fl
     else:
         messages_copy = non_sys
 
+    custom_stream = await _dispatch_oauth_custom_call(
+        url, model, messages_copy, headers, temperature, max_tokens, timeout, stream=True, tools=tools,
+    )
+    if custom_stream is not None:
+        async for chunk in custom_stream:
+            yield chunk
+        return
+
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
@@ -648,9 +709,10 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: fl
             payload[tok_key] = max_tokens
         if tools:
             payload["tools"] = tools
+        from src.endpoint_resolver import outbound_llm_headers, refresh_oauth_request_headers
+        refreshed = refresh_oauth_request_headers(headers, url=url)
         h = {"Content-Type": "application/json"}
-        if headers:
-            h.update(headers)
+        h.update(outbound_llm_headers(refreshed))
 
     # Short connect timeout: a reachable peer answers SYN in <100ms even on
     # Tailscale. 3s is plenty; 30s let one dead upstream wedge the UI.

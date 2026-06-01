@@ -24,6 +24,7 @@ import tasksModule from './js/tasks.js';
 import calendarModule from './js/calendar.js';
 import notesModule from './js/notes.js';
 import adminModule from './js/admin.js';
+import * as oauthSetup from './js/oauthSetup.js';
 import settingsModule from './js/settings.js';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import './js/modalManager.js';
@@ -3361,6 +3362,18 @@ function initializeEventListeners() {
 function startOdysseusApp() {
   if (window.__odysseusAppStarted) return;
   window.__odysseusAppStarted = true;
+  try { adminModule.handleOAuthReturn(); } catch (_) {}
+  oauthSetup.initOAuthModals();
+  oauthSetup.setOAuthOnConnected(async (providerId, email) => {
+    try {
+      if (adminModule.refreshOAuthConnected) {
+        await adminModule.refreshOAuthConnected(providerId, email);
+      }
+    } catch (_) {
+      if (window.modelsModule?.refreshModels) await window.modelsModule.refreshModels(true);
+      if (window.sessionModule?.updateModelPicker) window.sessionModule.updateModelPicker();
+    }
+  });
   // Set CSS variables
   document.documentElement.style.setProperty('--line-height', '20px');
 

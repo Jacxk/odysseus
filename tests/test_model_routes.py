@@ -164,6 +164,13 @@ class TestIsChatModel:
     def test_legacy_openai_instruct_is_not_chat(self):
         assert _is_chat_model("gpt-3.5-turbo-instruct") is False
 
+    def test_codex_models_allowed_for_codex_oauth(self):
+        assert _is_chat_model("gpt-5.3-codex", "codex_oauth") is True
+        assert _is_chat_model("gpt-5-codex", "codex_oauth") is True
+
+    def test_codex_substring_still_filtered_for_api_key(self):
+        assert _is_chat_model("gpt-5.3-codex", "api_key") is False
+
 
 # ── _classify_endpoint ──
 

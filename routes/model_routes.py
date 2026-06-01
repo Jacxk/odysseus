@@ -39,6 +39,16 @@ _PROVIDER_CURATED = {
         "glm-4.6", "glm-4.6v",
         "glm-4.5", "glm-4.5v", "glm-4.5-air", "glm-4.5-flash",
     ],
+    "codex": [
+        "gpt-5.4", "gpt-5.4-mini", "gpt-5.5", "gpt-5.3-codex",
+        "gpt-5.2-codex", "gpt-5-codex", "gpt-5.2", "gpt-5",
+        "gpt-5-mini", "gpt-5-nano",
+    ],
+    "copilot": [
+        "gpt-4o", "gpt-4", "gpt-4.1", "o1", "o3-mini",
+        "claude-3.5-sonnet", "claude-3.7-sonnet", "claude-sonnet-4",
+        "gemini-2.0-flash",
+    ],
     "deepseek": [
         "deepseek-chat", "deepseek-reasoner",
     ],
@@ -86,6 +96,8 @@ _URL_TO_CURATED = {
     "generativelanguage.googleapis.com": "google",
     "api.x.ai": "xai",
     "openrouter.ai": "openrouter",
+    "chatgpt.com": "codex",
+    "api.githubcopilot.com": "copilot",
 }
 
 
@@ -149,8 +161,14 @@ _NON_CHAT_EXACT_PREFIXES = (
 )
 
 
-def _is_chat_model(model_id: str) -> bool:
+def _is_chat_model(model_id: str, auth_type: str = "api_key") -> bool:
     """Return True if the model ID looks like a chat/completions-capable model."""
+    from src.oauth_providers import registry
+
+    if registry.is_oauth_auth_type(auth_type):
+        override = registry.get(auth_type).is_chat_model(model_id)
+        if override is not None:
+            return override
     mid = model_id.lower()
     for prefix in _NON_CHAT_PREFIXES:
         if mid.startswith(prefix):
@@ -164,8 +182,13 @@ def _is_chat_model(model_id: str) -> bool:
     return True
 
 
-def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 10, with_tools: bool = False) -> dict:
+def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 10, with_tools: bool = False, auth_type: str = "api_key", ep_id: str = "") -> dict:
     """Send a realistic completion request to a single model. Returns {status, latency_ms, error?}."""
+    from src.oauth_providers import registry
+
+    if registry.is_oauth_auth_type(auth_type) and ep_id:
+        return registry.get(auth_type).probe_model(ep_id, model_id, timeout=timeout)
+
     provider = _detect_provider(base)
     messages = [
         {"role": "system", "content": "You are a helpful assistant."},
@@ -245,10 +268,19 @@ def _classify_endpoint(base_url: str) -> str:
 
 
 
-def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> List[str]:
-    """Probe a base URL's /models endpoint and return list of model IDs.
-    For Anthropic, queries their /v1/models API, falling back to hardcoded list."""
+def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5, auth_type: str = "api_key", ep_id: str = "") -> List[str]:
+    """Probe a base URL's /models endpoint and return list of model IDs."""
     from src.endpoint_resolver import resolve_url
+    from src.oauth.service import auth_status as oauth_auth_status
+    from src.oauth.storage import get_endpoint
+    from src.oauth_providers import registry
+
+    if registry.is_oauth_auth_type(auth_type):
+        if ep_id:
+            ep = get_endpoint(ep_id)
+            if ep and oauth_auth_status(ep) == "connected":
+                return registry.get(auth_type).list_models(ep)
+        return []
     base = resolve_url(_normalize_base(base_url))
     if _detect_provider(base) == "anthropic":
         # Try Anthropic's /v1/models endpoint first
@@ -310,6 +342,13 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
     return []
 
 
+_models_cache_invalidate = lambda: None
+
+
+def invalidate_models_cache() -> None:
+    _models_cache_invalidate()
+
+
 def setup_model_routes(model_discovery):
     router = APIRouter(prefix="/api")
 
@@ -327,6 +366,9 @@ def setup_model_routes(model_discovery):
         affects the visible endpoint list (CRUD on ModelEndpoint, prefs
         flip)."""
         _models_cache.clear()
+
+    global _models_cache_invalidate
+    _models_cache_invalidate = _invalidate_models_cache
 
     # Track endpoints that have failed recently so we back off probing dead ones.
     _probe_failures = {}  # ep_id → (last_fail_ts, consecutive_fails)
@@ -415,6 +457,7 @@ def setup_model_routes(model_discovery):
 
         for ep in endpoints:
             base = _normalize_base(ep.base_url)
+            auth_type = getattr(ep, "auth_type", None) or "api_key"
             provider = _detect_provider(base)
             # Use cached models — background refresh keeps them updated
             model_ids = []
@@ -423,6 +466,11 @@ def setup_model_routes(model_discovery):
                     model_ids = json.loads(ep.cached_models)
                 except Exception:
                     pass
+            from src.oauth_providers import registry as _oauth_registry
+            if _oauth_registry.is_oauth_auth_type(auth_type):
+                from src.oauth.service import auth_status as _oauth_status
+                if _oauth_status(ep) != "connected":
+                    model_ids = []
             ep_model_type = getattr(ep, "model_type", None) or "llm"
             # Filter out hidden (probe-failed) models
             hidden = set()
@@ -432,15 +480,11 @@ def setup_model_routes(model_discovery):
                 except Exception:
                     pass
             model_ids = [m for m in model_ids if m not in hidden]
-            # Build correct URL based on provider
-            if provider == "anthropic":
-                chat_url = build_chat_url(base)
-            else:
-                chat_url = base + "/chat/completions"
+            chat_url = build_chat_url(base, auth_type)
             category = _classify_endpoint(base)
+            curated_key = _match_provider_curated(base, provider)
 
             if model_ids:
-                curated_key = _match_provider_curated(base, None)
                 curated, extra = _curate_models(model_ids, curated_key)
                 items.append({
                     "host": "custom",
@@ -770,6 +814,9 @@ def setup_model_routes(model_discovery):
     @router.get("/model-endpoints")
     def list_model_endpoints(request: Request) -> List[Dict[str, Any]]:
         require_admin(request)
+        from src.oauth_providers import registry as _oauth_registry
+        from src.oauth.service import auth_status as _oauth_status
+        from src.oauth.storage import load_tokens as _load_oauth_tokens
         db = SessionLocal()
         try:
             rows = db.query(ModelEndpoint).order_by(ModelEndpoint.created_at).all()
@@ -789,21 +836,47 @@ def setup_model_routes(model_discovery):
                     except Exception:
                         pass
                 visible = [m for m in all_models if m not in hidden]
+                auth_type = getattr(r, "auth_type", None) or "api_key"
+                auth_status = None
+                auth_email = None
+                if _oauth_registry.is_oauth_auth_type(auth_type):
+                    auth_status = _oauth_status(r)
+                    online = auth_status == "connected" and len(all_models) > 0
+                    if auth_status == "connected":
+                        tokens = _load_oauth_tokens(r)
+                        if tokens:
+                            auth_email = tokens.get("email") or None
+                else:
+                    online = len(all_models) > 0
                 results.append({
                     "id": r.id,
                     "name": r.name,
                     "base_url": r.base_url,
                     "has_key": bool(r.api_key),
+                    "auth_type": auth_type,
+                    "auth_status": auth_status,
+                    "auth_email": auth_email,
+                    "has_oauth": _oauth_registry.is_oauth_auth_type(auth_type),
                     "is_enabled": r.is_enabled,
                     "models": visible,
                     "hidden_count": len(hidden),
-                    "online": len(all_models) > 0,
+                    "online": online,
                     "model_type": getattr(r, "model_type", None) or "llm",
                     "supports_tools": getattr(r, "supports_tools", None),
                 })
             return results
         finally:
             db.close()
+
+    @router.post("/model-endpoints/oauth/{provider_id}")
+    def create_oauth_model_endpoint(
+        provider_id: str,
+        request: Request,
+        name: str = Form(""),
+        shared: str = Form("true"),
+    ):
+        from routes.oauth_routes import create_oauth_endpoint
+        return create_oauth_endpoint(request, provider_id=provider_id, name=name, shared=shared)
 
     @router.post("/model-endpoints")
     def create_model_endpoint(
@@ -896,13 +969,22 @@ def setup_model_routes(model_discovery):
             ep = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
             if not ep:
                 raise HTTPException(404, "Endpoint not found")
-            ep_data = {"id": ep.id, "name": ep.name, "base_url": ep.base_url, "api_key": ep.api_key}
+            ep_data = {
+                "id": ep.id,
+                "name": ep.name,
+                "base_url": ep.base_url,
+                "api_key": ep.api_key,
+                "auth_type": getattr(ep, "auth_type", None) or "api_key",
+            }
         finally:
             db.close()
 
         base = _normalize_base(ep_data["base_url"])
-        all_models = _probe_endpoint(base, ep_data["api_key"])
-        chat_models = [m for m in all_models if _is_chat_model(m)]
+        all_models = _probe_endpoint(
+            base, ep_data["api_key"],
+            auth_type=ep_data["auth_type"], ep_id=ep_id,
+        )
+        chat_models = [m for m in all_models if _is_chat_model(m, ep_data["auth_type"])]
         skipped = len(all_models) - len(chat_models)
 
         def _stream():
@@ -910,7 +992,10 @@ def setup_model_routes(model_discovery):
             failed = []
             ok_count = 0
             for mid in chat_models:
-                result = _probe_single_model(base, ep_data["api_key"], mid, timeout=8)
+                result = _probe_single_model(
+                    base, ep_data["api_key"], mid, timeout=8,
+                    auth_type=ep_data["auth_type"], ep_id=ep_id,
+                )
                 result["model"] = mid
                 result["type"] = "probe_result"
                 result["endpoint"] = ep_data["name"]

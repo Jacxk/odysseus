@@ -1243,6 +1243,90 @@
   })();
   </script>
 
+  <!-- OAuth device flow modal (GitHub Copilot, etc.) -->
+  <div id="oauth-device-modal" class="modal hidden">
+    <div class="modal-content oauth-device-modal-content">
+      <div class="modal-header oauth-device-modal-header">
+        <h4 id="oauth-device-modal-title">GitHub Copilot</h4>
+        <button type="button" class="close-btn" id="oauth-device-modal-close" aria-label="Close">✖</button>
+      </div>
+      <div class="modal-body oauth-device-modal-body">
+        <ol class="oauth-device-steps">
+          <li class="oauth-device-step oauth-device-step-active">
+            <span class="oauth-device-step-num">1</span>
+            <span>Copy your one-time code</span>
+          </li>
+          <li class="oauth-device-step">
+            <span class="oauth-device-step-num">2</span>
+            <span>Open GitHub — your code will be filled in</span>
+          </li>
+          <li class="oauth-device-step">
+            <span class="oauth-device-step-num">3</span>
+            <span>Approve access — Odysseus connects automatically</span>
+          </li>
+        </ol>
+        <p id="oauth-device-modal-hint" class="oauth-device-hint"></p>
+        <div class="oauth-device-code-block">
+          <span class="oauth-device-code-label">Your code</span>
+          <div class="oauth-device-code-row">
+            <code id="oauth-device-modal-code" class="oauth-device-code"></code>
+            <button type="button" id="oauth-device-modal-copy" class="admin-btn-sm" title="Copy code">Copy</button>
+          </div>
+        </div>
+        <button type="button" id="oauth-device-modal-open" class="admin-btn-add oauth-device-open-github" style="width:100%;margin-top:4px;">Open GitHub to authorize</button>
+        <p id="oauth-device-modal-status" class="oauth-device-status">
+          <span class="oauth-device-spinner" aria-hidden="true"></span>
+          <span id="oauth-device-modal-status-text">Copy the code above, then open GitHub when ready.</span>
+        </p>
+        <p id="oauth-device-modal-error" class="admin-error oauth-device-error hidden"></p>
+        <div class="oauth-device-modal-actions">
+          <button type="button" id="oauth-device-modal-cancel" class="admin-btn-sm">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- OAuth authorization-code callback modal (ChatGPT Codex, etc.) -->
+  <div id="oauth-callback-modal" class="modal hidden">
+    <div class="modal-content oauth-device-modal-content">
+      <div class="modal-header oauth-device-modal-header">
+        <h4 id="oauth-callback-modal-title">ChatGPT (Codex)</h4>
+        <button type="button" class="close-btn" id="oauth-callback-modal-close" aria-label="Close">✖</button>
+      </div>
+      <div class="modal-body oauth-device-modal-body">
+        <ol class="oauth-device-steps oauth-callback-steps">
+          <li class="oauth-device-step oauth-device-step-active">
+            <span class="oauth-device-step-num">1</span>
+            <span>Finish sign-in in the browser window</span>
+          </li>
+          <li class="oauth-device-step">
+            <span class="oauth-device-step-num">2</span>
+            <span>Copy the callback URL from the address bar</span>
+          </li>
+          <li class="oauth-device-step">
+            <span class="oauth-device-step-num">3</span>
+            <span>Paste below and connect — Odysseus saves your session</span>
+          </li>
+        </ol>
+        <p id="oauth-callback-modal-hint" class="oauth-device-hint"></p>
+        <div class="oauth-device-code-block oauth-callback-url-block">
+          <span class="oauth-device-code-label">Callback URL</span>
+          <input type="text" id="oauth-callback-modal-input" class="oauth-callback-input" placeholder="http://localhost:1455/auth/callback?code=..." autocomplete="off" spellcheck="false">
+        </div>
+        <button type="button" id="oauth-callback-modal-open" class="admin-btn-add oauth-device-open-github" style="width:100%;margin-top:4px;">Open sign-in page</button>
+        <p id="oauth-callback-modal-status" class="oauth-device-status">
+          <span class="oauth-device-spinner" aria-hidden="true"></span>
+          <span id="oauth-callback-modal-status-text">Paste the callback URL when sign-in finishes.</span>
+        </p>
+        <p id="oauth-callback-modal-error" class="admin-error oauth-device-error hidden"></p>
+        <div class="oauth-device-modal-actions">
+          <button type="button" id="oauth-callback-modal-cancel" class="admin-btn-sm">Cancel</button>
+          <button type="button" id="oauth-callback-modal-connect" class="admin-btn-add">Connect</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Rename Session Modal -->
   <div id="rename-session-modal" class="modal hidden">
     <div class="modal-content" style="width: 400px;">
@@ -1963,7 +2047,7 @@
         <div data-settings-panel="services">
           <div class="admin-card">
             <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><circle cx="6" cy="6" r="1"/><circle cx="6" cy="18" r="1"/></svg>Add Models <span style="opacity:0.45;font-weight:normal;font-size:0.82em">(Endpoints)</span></h2>
-            <div class="admin-toggle-sub" style="margin-bottom:10px">Connect to a cloud API or scan your network for a local model server.</div>
+            <div class="admin-toggle-sub" style="margin-bottom:10px">Connect via OAuth subscription, cloud API key, or scan your network for a local model server.</div>
 
             <!-- Local subsection -->
             <div class="adm-add-section collapsible collapsed" id="adm-add-local">
@@ -2025,13 +2109,36 @@
                 <div class="admin-model-form-row">
                   <input id="adm-epUrl" type="text" placeholder="Base URL (e.g. https://api.example.com/v1)" style="flex:1">
                 </div>
-                <div class="admin-model-form-row">
+                <div class="admin-model-form-row" id="adm-epKeyRow">
                   <input id="adm-epApiKey" type="password" placeholder="API key">
                   <select id="adm-epType" style="padding:5px;width:80px;">
                     <option value="llm">LLM</option>
                     <option value="image">Image</option>
                   </select>
                   <button class="admin-btn-add" id="adm-epAddBtn" style="width:55px;text-align:center;">Add</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- OAuth subsection -->
+            <div class="adm-add-section collapsible collapsed" id="adm-add-oauth" style="margin-top:14px">
+              <div class="adm-ep-section-head adm-section-toggle" role="button" tabindex="0" aria-expanded="false">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:4px;"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+                <span>OAuth</span>
+                <svg class="adm-section-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </div>
+              <div class="admin-model-form">
+                <div class="adm-provider-picker" id="adm-oauth-provider-picker">
+                  <button type="button" class="adm-provider-btn" id="adm-oauth-provider-btn">
+                    <span class="adm-provider-current"><span class="adm-provider-logo"></span><span class="adm-provider-name">Select provider</span></span>
+                    <svg class="adm-provider-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                  <div class="adm-provider-menu hidden" id="adm-oauth-provider-menu"></div>
+                </div>
+                <select id="adm-oauthProvider" style="display:none">
+                </select>
+                <div class="admin-model-form-row" id="adm-oauthActions" style="margin-top:8px;">
+                  <button type="button" class="admin-btn-add" id="adm-oauthSignIn" style="width:100%;" disabled>Sign in</button>
                 </div>
               </div>
             </div>
@@ -2047,6 +2154,13 @@
                 <span>Local</span>
               </div>
               <div id="adm-epList-local"><div class="admin-empty">Loading...</div></div>
+            </div>
+            <div class="adm-ep-section" style="margin-top:14px">
+              <div class="adm-ep-section-head">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:4px;"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+                <span>OAuth</span>
+              </div>
+              <div id="adm-epList-oauth"></div>
             </div>
             <div class="adm-ep-section" style="margin-top:14px">
               <div class="adm-ep-section-head">

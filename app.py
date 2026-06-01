@@ -484,6 +484,11 @@ app.include_router(setup_embedding_routes())
 from routes.model_routes import setup_model_routes
 app.include_router(setup_model_routes(model_discovery))
 
+# OAuth provider plugins (registers providers on import)
+import src.oauth_providers  # noqa: F401
+from routes.oauth_routes import router as oauth_router
+app.include_router(oauth_router)
+
 # TTS
 from routes.tts_routes import setup_tts_routes
 app.include_router(setup_tts_routes(tts_service))

@@ -4,8 +4,11 @@
 import uiModule from './ui.js';
 import settingsModule from './settings.js';
 import { providerLogo } from './providers.js';
+import * as oauthSetup from './oauthSetup.js';
 
 let initialized = false;
+let _oauthProvidersLoader = null;
+let _oauthManifestMap = {};
 let modalEl = null;
 // When the user adds an endpoint, store its id so the next render of
 // the endpoints list can flash a glow on that row. Cleared once the
@@ -14,6 +17,30 @@ let _recentlyAddedEpId = null;
 
 function el(id) { return document.getElementById(id); }
 function esc(s) { return uiModule.esc(s); }
+
+function _oauthDecoyEmail(email) {
+  const pool = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const pick = () => pool[Math.floor(Math.random() * pool.length)];
+  return String(email || '').split('').map((ch) => {
+    if (ch === '@' || ch === '.') return ch;
+    return pick();
+  }).join('');
+}
+
+function _oauthAuthSuffixHtml(ep) {
+  if (!ep.has_oauth) return '';
+  const st = ep.auth_status || 'missing';
+  if (st === 'connected' && ep.auth_email) {
+    const email = String(ep.auth_email);
+    const decoy = esc(_oauthDecoyEmail(email));
+    return `<span class="adm-oauth-connected-inline">Connected as <span class="adm-oauth-email-blur" data-oauth-email="${esc(email)}" role="button" tabindex="0" title="Click to reveal">${decoy}</span></span>`;
+  }
+  const authLabel = st === 'connected' ? 'Connected'
+    : st === 'expired' ? 'Expired'
+    : 'Sign in required';
+  const off = st === 'connected' ? '' : ' adm-oauth-status-off';
+  return `<span class="adm-oauth-status-inline${off}">${authLabel}</span>`;
+}
 
 /* ═══════════════════════════════════════════
    USERS TAB
@@ -282,6 +309,7 @@ function _isLocalEndpoint(url) {
 
 async function loadEndpoints() {
   const listLocal = el('adm-epList-local');
+  const listOauth = el('adm-epList-oauth');
   const listApi = el('adm-epList-api');
   // Fallback to the legacy single list if the split containers don't exist
   // (older HTML or third-party embedding).
@@ -308,6 +336,7 @@ async function loadEndpoints() {
     if (!Array.isArray(data) || data.length === 0) {
       const empty = '<div class="admin-empty">No endpoints configured</div>';
       if (listLocal) listLocal.innerHTML = empty;
+      if (listOauth) listOauth.innerHTML = '<div class="admin-empty">None</div>';
       if (listApi) listApi.innerHTML = '<div class="admin-empty">None</div>';
       if (listLegacy) listLegacy.innerHTML = empty;
       return;
@@ -322,24 +351,32 @@ async function loadEndpoints() {
       const statusBadge = ep.online
         ? `<span class="admin-badge">${visibleCount}/${totalCount} models enabled</span>`
         : '<span class="admin-badge admin-badge-off">offline</span>';
+      const isOauth = !!ep.has_oauth;
+      const oauthSuffix = isOauth ? _oauthAuthSuffixHtml(ep) : '';
       const justAddedClass = (_recentlyAddedEpId && String(ep.id) === _recentlyAddedEpId) ? ' adm-ep-just-added' : '';
       return `
         <div class="admin-user-row${ep.is_enabled ? '' : ' admin-ep-disabled'}${justAddedClass}" data-adm-ep-id="${ep.id}">
-          <div style="display:flex;align-items:center;justify-content:space-between;${hasModels ? 'cursor:pointer;' : ''}padding:4px 0;" data-adm-ep-header="${ep.id}">
-            <div class="admin-user-info" style="flex:1;flex-wrap:wrap;gap:0.3rem;">
-              <span class="admin-user-name">${esc(ep.name)}</span>
-              ${ep.model_type === 'image' ? '<span class="admin-badge" style="background:color-mix(in srgb, var(--accent) 20%, transparent);color:var(--accent);">Image</span>' : ''}
-              ${statusBadge}
-              ${ep.is_enabled ? '' : '<span class="admin-badge admin-badge-off">disabled</span>'}
-              ${hasModels ? '<span style="font-size:10px;opacity:0.4;">Click to manage models</span>' : ''}
+          <div class="adm-ep-row-header${hasModels ? ' adm-ep-row-header--expandable' : ''}" data-adm-ep-header="${ep.id}">
+            <div class="adm-ep-row-main">
+              <div class="admin-user-info adm-ep-row-info">
+                <span class="adm-ep-name-line">
+                  <span class="admin-user-name">${esc(ep.name)}</span>${oauthSuffix}
+                </span>
+                ${ep.model_type === 'image' ? '<span class="admin-badge" style="background:color-mix(in srgb, var(--accent) 20%, transparent);color:var(--accent);">Image</span>' : ''}
+                ${statusBadge}
+                ${ep.is_enabled ? '' : '<span class="admin-badge admin-badge-off">disabled</span>'}
+                ${hasModels ? '<span class="adm-ep-hint">Click to manage models</span>' : ''}
+              </div>
+              ${hasModels ? '<svg class="admin-user-chevron adm-ep-row-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>' : ''}
             </div>
-            <div style="display:flex;gap:4px;align-items:center;">
+            <div class="adm-ep-row-actions">
+              ${isOauth ? `<button type="button" class="admin-btn-sm" data-adm-oauth-signin="${ep.id}" data-adm-oauth-provider="${esc(ep.auth_type || '')}" style="background:var(--red);color:#fff;padding:3px 10px;border-radius:4px;font-size:11px;font-weight:600;border:none;cursor:pointer;">${(ep.auth_status === 'connected') ? 'Reconnect' : 'Sign in'}</button>
+              <button class="admin-btn-sm" data-adm-oauth-logout="${ep.id}" data-adm-oauth-provider="${esc(ep.auth_type || '')}">Sign out</button>` : ''}
               <button class="admin-btn-sm" data-adm-toggle-ep="${ep.id}">${ep.is_enabled ? 'Disable' : 'Enable'}</button>
               <button class="admin-btn-delete" data-adm-del-ep="${ep.id}" data-adm-ep-online="${ep.online ? '1' : '0'}">Delete</button>
-              ${hasModels ? '<svg class="admin-user-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.3;transition:transform 0.2s,opacity 0.2s;"><polyline points="6 9 12 15 18 9"/></svg>' : ''}
             </div>
           </div>
-          <div class="admin-ep-detail">${esc(ep.base_url)}${_isLocalEndpoint(ep.base_url) ? `<button type="button" class="admin-ep-copy-btn" data-adm-copy-url="${esc(ep.base_url)}" title="Copy URL" aria-label="Copy URL" style="background:none;border:none;padding:0 2px;margin-left:6px;cursor:pointer;color:inherit;opacity:0.45;vertical-align:-2px;line-height:1;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ''}${ep.has_key ? ' (key set)' : ''}</div>
+          <div class="admin-ep-detail">${esc(ep.base_url)}${_isLocalEndpoint(ep.base_url) ? `<button type="button" class="admin-ep-copy-btn" data-adm-copy-url="${esc(ep.base_url)}" title="Copy URL" aria-label="Copy URL" style="background:none;border:none;padding:0 2px;margin-left:6px;cursor:pointer;color:inherit;opacity:0.45;vertical-align:-2px;line-height:1;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ''}${isOauth ? ' (oauth)' : (ep.has_key ? ' (key set)' : '')}</div>
           ${hasModels ? `<div class="mcp-tools-panel hidden" data-adm-ep-models-panel="${ep.id}"></div>` : ''}
         </div>`;
     });
@@ -357,26 +394,63 @@ async function loadEndpoints() {
       if (section) section.style.display = '';
       container.innerHTML = indices.map(i => rowHtml[i]).join('');
     };
-    const localIdx = [], apiIdx = [];
-    data.forEach((ep, i) => (_isLocalEndpoint(ep.base_url) ? localIdx : apiIdx).push(i));
+    const localIdx = [], oauthIdx = [], apiIdx = [];
+    const _isOauthEndpoint = (ep) => !!ep.has_oauth;
+    data.forEach((ep, i) => {
+      if (_isOauthEndpoint(ep)) oauthIdx.push(i);
+      else if (_isLocalEndpoint(ep.base_url)) localIdx.push(i);
+      else apiIdx.push(i);
+    });
     // Sort each section: enabled endpoints first, disabled at the bottom.
     // Preserve original order within each group via stable sort.
     const _sortByEnabled = (a, b) => Number(!!data[b].is_enabled) - Number(!!data[a].is_enabled);
     localIdx.sort(_sortByEnabled);
+    oauthIdx.sort(_sortByEnabled);
     apiIdx.sort(_sortByEnabled);
     _renderInto(listLocal, localIdx);
+    _renderInto(listOauth, oauthIdx);
     _renderInto(listApi, apiIdx);
     if (listLegacy) listLegacy.innerHTML = rowHtml.join('');
     // Iterate matching nodes across both containers.
     const queryAll = (sel) => {
       const out = [];
-      [listLocal, listApi, listLegacy].forEach(c => {
+      [listLocal, listOauth, listApi, listLegacy].forEach(c => {
         if (c) c.querySelectorAll(sel).forEach(n => out.push(n));
       });
       return out;
     };
     queryAll('[data-adm-toggle-ep]').forEach(btn => {
       btn.addEventListener('click', async (e) => { e.stopPropagation(); await fetch(`/api/model-endpoints/${btn.dataset.admToggleEp}`, { method: 'PATCH' }); loadEndpoints(); });
+    });
+    queryAll('[data-adm-oauth-logout]').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const prov = btn.dataset.admOauthProvider || '';
+        await fetch(`/api/oauth/${prov}/logout/${btn.dataset.admOauthLogout}`, { method: 'POST', credentials: 'same-origin' });
+        loadEndpoints();
+      });
+    });
+    queryAll('[data-adm-oauth-signin]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        _startOAuth(btn.dataset.admOauthProvider || '', btn.dataset.admOauthSignin);
+      });
+    });
+    queryAll('.adm-oauth-email-blur').forEach(span => {
+      const toggle = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        const real = span.dataset.oauthEmail || '';
+        if (!real) return;
+        const revealed = span.classList.toggle('revealed');
+        span.textContent = revealed ? real : _oauthDecoyEmail(real);
+        span.title = revealed ? 'Click to hide email' : 'Click to reveal';
+      };
+      span.addEventListener('click', toggle, true);
+      span.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(e); }
+      });
     });
     queryAll('[data-adm-copy-url]').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -434,7 +508,7 @@ async function loadEndpoints() {
         // Don't let interactions inside the expanded panel re-fire the
         // expand/collapse handler — the search box was getting closed
         // because clicking it bubbled up to here.
-        if (e.target.closest('.admin-btn-sm, .admin-btn-delete, .mcp-tools-list, .mcp-tools-header, .mcp-tools-search, input, label')) return;
+        if (e.target.closest('.admin-btn-sm, .admin-btn-delete, .adm-oauth-email-blur, .mcp-tools-list, .mcp-tools-header, .mcp-tools-search, input, label')) return;
         const epId = header.dataset.admEpHeader;
         const panel = row.querySelector(`[data-adm-ep-models-panel="${epId}"]`);
         if (!panel) return;
@@ -590,9 +664,15 @@ function initEndpointForm() {
   }
 
   provider.addEventListener('change', () => {
-    if (provider.value) urlInput.value = provider.value;
-    else urlInput.value = '';
+    if (provider.value) {
+      urlInput.value = provider.value;
+      urlInput.style.display = '';
+    } else {
+      urlInput.value = '';
+      urlInput.style.display = '';
+    }
   });
+
   function _normalizeBaseUrl(raw) {
     let u = raw.trim();
     // Fix common protocol typos
@@ -789,10 +869,10 @@ function initEndpointForm() {
     });
   }
 
-  // Collapsible Add-Models subsections (API / Local). Both start collapsed
+  // Collapsible Add-Models subsections (API / Local / OAuth). All start collapsed
   // so the card is compact; the last-used state is remembered per section
   // in localStorage so a frequent API-adder doesn't re-expand every time.
-  document.querySelectorAll('#adm-add-api, #adm-add-local').forEach((sec) => {
+  document.querySelectorAll('#adm-add-api, #adm-add-local, #adm-add-oauth').forEach((sec) => {
     const head = sec.querySelector('.adm-section-toggle');
     if (!head) return;
     const key = 'odysseus.addModels.' + sec.id + '.open';
@@ -801,6 +881,7 @@ function initEndpointForm() {
     const apply = () => {
       sec.classList.toggle('collapsed', !open);
       head.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open && sec.id === 'adm-add-oauth') _oauthProvidersLoader?.();
     };
     apply();
     const toggle = () => {
@@ -813,6 +894,174 @@ function initEndpointForm() {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
     });
   });
+}
+
+async function _refreshOAuthConnected(providerId, email) {
+  await loadEndpoints();
+  if (window.modelsModule && window.modelsModule.refreshModels) {
+    await window.modelsModule.refreshModels(true);
+  }
+  if (window.sessionModule && window.sessionModule.updateModelPicker) {
+    window.sessionModule.updateModelPicker();
+  }
+  if (window.uiModule && window.uiModule.showToast) {
+    window.uiModule.showToast('OAuth account connected', 4000);
+  }
+}
+
+async function _ensureOAuthEndpoint(providerId) {
+  const id = await oauthSetup.ensureOAuthEndpoint(providerId);
+  if (id) _recentlyAddedEpId = String(id);
+  return id;
+}
+
+async function _startOAuth(providerId, epId) {
+  const msg = el('adm-epMsg');
+  if (msg) { msg.textContent = ''; msg.className = ''; }
+  const signInBtn = el('adm-oauthSignIn');
+  if (signInBtn) signInBtn.disabled = true;
+  try {
+    const result = await oauthSetup.startOAuthProvider(providerId, epId);
+    if (!result.ok && msg) {
+      msg.textContent = result.error || 'Sign-in failed';
+      msg.className = 'admin-error';
+    }
+  } catch (e) {
+    if (msg) {
+      msg.textContent = e.message || 'Sign-in failed';
+      msg.className = 'admin-error';
+    }
+  } finally {
+    const provEl = el('adm-oauthProvider');
+    if (signInBtn) signInBtn.disabled = !(provEl?.value);
+  }
+}
+
+export function handleOAuthReturn() {
+  const params = new URLSearchParams(window.location.search);
+  const providerId = params.get('oauth_connected') || '';
+  if (!providerId) return;
+
+  const email = params.get('oauth_email') || '';
+  params.delete('oauth_connected');
+  params.delete('oauth_email');
+  params.delete('settings');
+  const qs = params.toString();
+  try {
+    history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+  } catch (_) {}
+
+  _initData();
+  if (window.settingsModule && window.settingsModule.open) {
+    window.settingsModule.open('services');
+  }
+  const oauthSec = el('adm-add-oauth');
+  if (oauthSec) {
+    oauthSec.classList.remove('collapsed');
+    const head = oauthSec.querySelector('.adm-section-toggle');
+    if (head) head.setAttribute('aria-expanded', 'true');
+  }
+  _oauthProvidersLoader?.();
+  _refreshOAuthConnected(providerId, email);
+}
+
+function initOAuthForm() {
+  oauthSetup.setOAuthOnConnected(_refreshOAuthConnected);
+  const provider = el('adm-oauthProvider');
+  if (!provider) return;
+  const picker = el('adm-oauth-provider-picker');
+  const pickerBtn = el('adm-oauth-provider-btn');
+  const pickerMenu = el('adm-oauth-provider-menu');
+  const pickerCurrent = picker ? picker.querySelector('.adm-provider-current') : null;
+
+  function _renderPickerMenu() {
+    if (!pickerMenu) return;
+    if (!provider.options.length) {
+      pickerMenu.innerHTML = '<div class="adm-provider-item" style="opacity:0.5;pointer-events:none">No providers</div>';
+      return;
+    }
+    pickerMenu.innerHTML = Array.from(provider.options).map(o => {
+      const logo = o.dataset.logo ? (providerLogo(o.dataset.logo) || '') : '';
+      const active = o.value === provider.value ? ' active' : '';
+      return `<div class="adm-provider-item${active}" role="option" data-value="${o.value.replace(/"/g, '&quot;')}">
+        <span class="adm-provider-logo">${logo}</span>
+        <span>${o.textContent}</span>
+      </div>`;
+    }).join('');
+  }
+
+  function _syncPickerCurrent() {
+    if (!pickerCurrent) return;
+    const opt = provider.selectedOptions[0];
+    if (!opt) {
+      pickerCurrent.querySelector('.adm-provider-logo').innerHTML = '';
+      pickerCurrent.querySelector('.adm-provider-name').textContent = 'Select provider';
+      return;
+    }
+    const logo = opt.dataset.logo ? (providerLogo(opt.dataset.logo) || '') : '';
+    pickerCurrent.querySelector('.adm-provider-logo').innerHTML = logo;
+    pickerCurrent.querySelector('.adm-provider-name').textContent = opt.textContent;
+  }
+
+  function _updateOAuthFormUI() {
+    _renderPickerMenu();
+    _syncPickerCurrent();
+    const signInBtn = el('adm-oauthSignIn');
+    if (signInBtn) signInBtn.disabled = !provider.value;
+  }
+
+  if (picker && pickerBtn && pickerMenu && pickerCurrent) {
+    pickerBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      pickerMenu.classList.toggle('hidden');
+    });
+    pickerMenu.addEventListener('click', (e) => {
+      const item = e.target.closest('.adm-provider-item');
+      if (!item || !item.dataset.value) return;
+      provider.value = item.dataset.value;
+      provider.dispatchEvent(new Event('change', { bubbles: true }));
+      pickerMenu.classList.add('hidden');
+      _updateOAuthFormUI();
+    });
+    document.addEventListener('click', (e) => {
+      if (!picker.contains(e.target)) pickerMenu.classList.add('hidden');
+    });
+  }
+
+  provider.addEventListener('change', () => _updateOAuthFormUI());
+
+  async function _loadOAuthProviders() {
+    try {
+      const d = await oauthSetup.fetchOAuthProviders(true);
+      _oauthManifestMap = oauthSetup.getOAuthManifestMap();
+      if (!Array.isArray(d) || !d.length) {
+        provider.innerHTML = '';
+        _updateOAuthFormUI();
+        return;
+      }
+      provider.innerHTML = d.map(m => `<option value="${esc(m.id)}" data-logo="${esc(m.logo || '')}">${esc(m.display_name || m.id)}</option>`).join('');
+      if (!provider.value && provider.options.length) provider.selectedIndex = 0;
+      _updateOAuthFormUI();
+    } catch (e) {
+      console.warn('OAuth providers load failed:', e);
+      provider.innerHTML = '';
+      _oauthManifestMap = {};
+      _updateOAuthFormUI();
+    }
+  }
+
+  _oauthProvidersLoader = _loadOAuthProviders;
+
+  const oauthSignIn = el('adm-oauthSignIn');
+  if (oauthSignIn) {
+    oauthSignIn.addEventListener('click', async () => {
+      const prov = provider.value;
+      if (!prov) return;
+      await _startOAuth(prov, null);
+    });
+  }
+
+  _loadOAuthProviders();
 }
 
 /* ═══════════════════════════════════════════
@@ -1798,7 +2047,7 @@ function initDangerZone() {
    ═══════════════════════════════════════════ */
 function initAll() {
   modalEl = el('settings-modal');
-  const inits = [initSignupToggle, initAddUser, initEndpointForm, initMcpForm, initCalDAV, initBackup, initDangerZone, () => settingsModule.initIntegrations()];
+  const inits = [initSignupToggle, initAddUser, initEndpointForm, initOAuthForm, initMcpForm, initCalDAV, initBackup, initDangerZone, () => settingsModule.initIntegrations()];
   for (const fn of inits) {
     try { fn(); } catch (e) { console.error('Admin init error in', fn.name || 'anonymous', e); }
   }
@@ -1811,12 +2060,14 @@ function refreshAll() {
   loadEndpoints();
   loadBuiltinTools();
   loadMcpServers();
+  _oauthProvidersLoader?.();
 }
 
 /* ═══════════════════════════════════════════
    PUBLIC API
    ═══════════════════════════════════════════ */
 export function _initData() {
+  oauthSetup.setOAuthOnConnected(_refreshOAuthConnected);
   if (!initialized) initAll();
   else refreshAll();
 }
@@ -1830,5 +2081,9 @@ export function close() {
   settingsModule.close();
 }
 
-const adminModule = { open, close, _initData, get _initialized() { return initialized; } };
+const adminModule = {
+  open, close, _initData, handleOAuthReturn,
+  refreshOAuthConnected: _refreshOAuthConnected,
+  get _initialized() { return initialized; },
+};
 export default adminModule;

@@ -75,12 +75,6 @@ _ensure_stub("core.database",
     McpServer=MagicMock(),
 )
 _ensure_stub("core.auth", AuthManager=MagicMock())
-_ensure_stub("src.endpoint_resolver",
-    resolve_endpoint=MagicMock(return_value=("", "", {})),
-    normalize_base=MagicMock(),
-    build_chat_url=MagicMock(),
-    build_headers=MagicMock(),
-)
 
 from fastapi import HTTPException
 

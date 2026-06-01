@@ -2564,8 +2564,9 @@ body.bg-pattern-sparkles {
       bottom: calc(100% + 16px);
       right: 0;
       z-index: 300;
-      min-width: 260px;
-      max-width: 360px;
+      width: min(360px, calc(100vw - 24px));
+      min-width: min(360px, calc(100vw - 24px));
+      box-sizing: border-box;
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -2605,12 +2606,34 @@ body.bg-pattern-sparkles {
     .model-picker-list .model-switch-item {
       display: flex;
       align-items: center;
+      width: 100%;
+      box-sizing: border-box;
       padding: 5px 8px;
       border-radius: 4px;
       cursor: pointer;
       font-size: 0.82em;
       color: var(--fg);
-      gap: 6px;
+      gap: 8px;
+    }
+    .model-picker-list .model-switch-item .provider-logo {
+      flex-shrink: 0;
+    }
+    .model-picker-list .model-switch-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .model-picker-list .model-switch-ep {
+      flex-shrink: 0;
+      margin-left: auto;
+      padding-left: 12px;
+      white-space: nowrap;
+      text-align: right;
+      font-size: 0.92em;
+      opacity: 0.45;
+      color: color-mix(in srgb, var(--fg) 55%, transparent);
     }
     .model-picker-list .model-switch-item:hover {
       background: color-mix(in srgb, var(--red) 8%, transparent);
@@ -13228,6 +13251,243 @@ body:has(.doc-version-panel:not(.hidden)) .hamburger-btn {
   color: var(--color-error);
 }
 
+.adm-ep-row-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+}
+.adm-ep-row-header--expandable {
+  cursor: pointer;
+}
+.adm-ep-row-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.adm-ep-row-info {
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+}
+.adm-ep-row-chevron {
+  flex-shrink: 0;
+  opacity: 0.3;
+  transition: transform 0.2s, opacity 0.2s;
+}
+.adm-ep-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  width: 100%;
+}
+.adm-ep-hint {
+  font-size: 10px;
+  opacity: 0.4;
+}
+.adm-ep-name-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+.adm-oauth-connected-inline {
+  font-size: 12px;
+  font-weight: 400;
+  color: color-mix(in srgb, var(--fg) 58%, transparent);
+  white-space: nowrap;
+}
+.adm-oauth-status-inline {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--red);
+  white-space: nowrap;
+}
+.adm-oauth-status-inline.adm-oauth-status-off {
+  color: var(--color-error);
+}
+.adm-oauth-email-blur {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 12px;
+  letter-spacing: 0;
+  filter: blur(3px);
+  cursor: pointer;
+  background: none !important;
+  padding: 0;
+  border-radius: 0;
+  user-select: none;
+}
+.adm-oauth-email-blur:hover {
+  background: none !important;
+}
+.oauth-device-modal-content {
+  width: min(440px, 92vw);
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+.oauth-device-modal-header {
+  align-items: center;
+  padding-bottom: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.oauth-device-modal-body {
+  padding-top: 16px;
+}
+.oauth-device-steps {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.oauth-device-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.82rem;
+  color: var(--muted-fg, #999);
+  line-height: 1.35;
+}
+.oauth-device-step-active {
+  color: var(--fg);
+  font-weight: 500;
+}
+.oauth-device-step-num {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--muted-fg, #aaa);
+}
+.oauth-device-step-active .oauth-device-step-num {
+  background: color-mix(in srgb, var(--fg) 85%, transparent);
+  color: var(--bg);
+}
+.oauth-device-hint {
+  margin: 0 0 12px;
+  line-height: 1.5;
+  font-size: 0.88rem;
+  color: var(--muted-fg, #aaa);
+}
+.oauth-device-code-block {
+  text-align: center;
+  margin: 0 0 12px;
+}
+.oauth-device-code-label {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-fg, #aaa);
+  margin-bottom: 8px;
+}
+.oauth-device-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.oauth-device-code {
+  display: inline-block;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  font-family: ui-monospace, "Cascadia Code", monospace;
+  padding: 10px 16px;
+  color: var(--fg);
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--fg) 18%, transparent);
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+}
+.oauth-device-open-github {
+  font-size: 12px;
+  padding: 8px 12px;
+}
+.oauth-device-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 0;
+  font-size: 0.85rem;
+  color: var(--muted-fg, #aaa);
+  min-height: 1.25em;
+}
+.oauth-device-status.is-waiting .oauth-device-spinner {
+  display: inline-block;
+}
+.oauth-device-spinner {
+  display: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, var(--fg) 20%, transparent);
+  border-top-color: var(--fg);
+  border-radius: 50%;
+  animation: oauth-device-spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes oauth-device-spin {
+  to { transform: rotate(360deg); }
+}
+.oauth-device-error {
+  margin: 10px 0 0;
+}
+.oauth-device-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.oauth-callback-url-block {
+  text-align: left;
+}
+.oauth-callback-input {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 0.78rem;
+  font-family: ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+  padding: 10px 12px;
+  color: var(--fg);
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--fg) 18%, transparent);
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  outline: none;
+  transition: border-color 0.15s;
+}
+.oauth-callback-input:focus {
+  border-color: color-mix(in srgb, var(--fg) 35%, transparent);
+}
+.oauth-callback-input::placeholder {
+  color: color-mix(in srgb, var(--fg) 35%, transparent);
+}
+.adm-oauth-email-blur.revealed {
+  filter: none;
+  background: none !important;
+  user-select: text;
+  cursor: text;
+  color: var(--fg);
+}
+
 /* Buttons */
 .admin-btn-delete {
   background: none;
@@ -13383,6 +13643,7 @@ body:has(.doc-version-panel:not(.hidden)) .hamburger-btn {
    left-aligned, accent-colored treatment so they read as "this row is your
    placeholder, click Add" rather than a centered "nothing here" grey blob. */
 #adm-epList-local .admin-empty,
+#adm-epList-oauth .admin-empty,
 #adm-epList-api .admin-empty {
   text-align: left;
   padding: 8px 4px;
