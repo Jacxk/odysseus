@@ -93,7 +93,10 @@ function _initModelPickerDropdown() {
     } catch (_) { /* leave stale data; picker still works */ }
   }
 
-  function _getAllModels() {
+  async function _getAllModels() {
+    if (window.modelsModule?.refreshModels) {
+      try { await window.modelsModule.refreshModels(true); } catch (_) {}
+    }
     const items = (window.modelsModule && window.modelsModule.getCachedItems) ? window.modelsModule.getCachedItems() : [];
     const result = [];
     const seen = new Set();
@@ -122,9 +125,9 @@ function _initModelPickerDropdown() {
     return result;
   }
 
-  function _populate(filter) {
+  async function _populate(filter) {
     listEl.innerHTML = '';
-    const all = _getAllModels();
+    const all = await _getAllModels();
     const q = (filter || '').toLowerCase();
 
     // Load favorites
@@ -250,17 +253,17 @@ function _initModelPickerDropdown() {
     uiModule.showToast(`Using ${m.display}`);
   }
 
-  btn.addEventListener('click', (e) => {
+  btn.addEventListener('click', async (e) => {
     e.stopPropagation();
     if (menu.classList.contains('hidden') || menu.classList.contains('closing')) {
       // Force-clear any in-progress close animation
       menu.classList.remove('closing', 'hidden');
-      _populate('');
+      await _populate('');
       // Kick off a local-endpoint probe — when it returns, re-render
       // the list so stale local servers get dimmed. Cloud entries
       // aren't probed; they stay visible.
       _refreshLocalProbe().then(() => {
-        if (!menu.classList.contains('hidden')) _populate(search.value || '');
+        if (!menu.classList.contains('hidden')) void _populate(search.value || '');
       });
       if (window.innerWidth >= 768) search.focus();
       // Hide scroll button so it doesn't overlap
@@ -271,7 +274,7 @@ function _initModelPickerDropdown() {
     }
   });
 
-  search.addEventListener('input', () => _populate(search.value));
+  search.addEventListener('input', () => { void _populate(search.value); });
   search.addEventListener('click', (e) => e.stopPropagation());
   search.addEventListener('keydown', (e) => {
     _handlePickerKeydown(e, listEl, '.model-switch-item', _close);

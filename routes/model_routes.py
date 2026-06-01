@@ -97,6 +97,7 @@ _URL_TO_CURATED = {
     "api.x.ai": "xai",
     "openrouter.ai": "openrouter",
     "chatgpt.com": "codex",
+    "githubcopilot.com": "copilot",
     "api.githubcopilot.com": "copilot",
 }
 
@@ -143,6 +144,65 @@ def _curate_models(model_ids, provider):
 
 def _truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in ("true", "1", "yes", "on")
+
+
+def save_oauth_endpoint_models(
+    ep_id: str,
+    model_ids: List[str],
+    api_base: Optional[str] = None,
+) -> None:
+    """Persist OAuth model catalog and clear stale probe hidden state."""
+    db = SessionLocal()
+    try:
+        row = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
+        if row:
+            row.cached_models = json.dumps(model_ids)
+            row.hidden_models = None
+            if api_base:
+                row.base_url = api_base
+            db.commit()
+    finally:
+        db.close()
+
+
+def _display_models_for_endpoint(ep, raw_models: Optional[List[str]] = None) -> List[str]:
+    """Normalize model ids shown in picker, sidebar, and admin model toggles."""
+    auth_type = getattr(ep, "auth_type", None) or "api_key"
+    if auth_type == "copilot_oauth":
+        from src.oauth_providers.copilot.provider import filter_to_curated_chat_models
+
+        return filter_to_curated_chat_models(raw_models)
+    if auth_type == "codex_oauth":
+        from src.oauth_providers.codex.provider import CURATED_MODELS
+
+        return list(CURATED_MODELS)
+    return list(raw_models or [])
+
+
+def _oauth_hidden_models(ep, hidden: set, catalog: List[str]) -> set:
+    """Drop probe hides for ids outside the OAuth catalog (stale /models dumps)."""
+    auth_type = getattr(ep, "auth_type", None) or "api_key"
+    if auth_type not in ("copilot_oauth", "codex_oauth"):
+        return hidden
+    valid = set(catalog)
+    if hidden - valid:
+        return set()
+    return hidden
+
+
+def _persist_oauth_hidden_if_changed(ep_id: str, hidden: set) -> None:
+    db = SessionLocal()
+    try:
+        row = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
+        if not row:
+            return
+        new_val = json.dumps(sorted(hidden)) if hidden else None
+        if row.hidden_models == new_val:
+            return
+        row.hidden_models = new_val
+        db.commit()
+    finally:
+        db.close()
 
 
 # Prefixes/substrings for models that are NOT chat-completions-capable
@@ -403,8 +463,12 @@ def setup_model_routes(model_discovery):
 
                     def _probe_one(ep):
                         base = _normalize_base(ep.base_url)
+                        auth_type = getattr(ep, "auth_type", None) or "api_key"
                         try:
-                            ids = _probe_endpoint(base, ep.api_key, timeout=2)
+                            ids = _probe_endpoint(
+                                base, ep.api_key, timeout=2,
+                                auth_type=auth_type, ep_id=ep.id,
+                            )
                             return ep, ids, None
                         except Exception as e:
                             return ep, None, e
@@ -416,6 +480,7 @@ def setup_model_routes(model_discovery):
                             for fut in as_completed(futures):
                                 ep, ids, err = fut.result()
                                 if ids:
+                                    ids = _display_models_for_endpoint(ep, ids)
                                     ep.cached_models = json.dumps(ids)
                                     _probe_failures.pop(ep.id, None)
                                 else:
@@ -471,6 +536,8 @@ def setup_model_routes(model_discovery):
                 from src.oauth.service import auth_status as _oauth_status
                 if _oauth_status(ep) != "connected":
                     model_ids = []
+                else:
+                    model_ids = _display_models_for_endpoint(ep, model_ids)
             ep_model_type = getattr(ep, "model_type", None) or "llm"
             # Filter out hidden (probe-failed) models
             hidden = set()
@@ -479,13 +546,25 @@ def setup_model_routes(model_discovery):
                     hidden = set(json.loads(ep.hidden_models))
                 except Exception:
                     pass
-            model_ids = [m for m in model_ids if m not in hidden]
+            prev_hidden = set(hidden)
+            hidden = _oauth_hidden_models(ep, hidden, model_ids)
+            if hidden != prev_hidden:
+                _persist_oauth_hidden_if_changed(ep.id, hidden)
+            # Subscription OAuth: show full curated catalog in chat picker.
+            # Probe-based hidden flags are unreliable vs GitHub/OpenAI catalogs.
+            if auth_type not in ("copilot_oauth", "codex_oauth"):
+                model_ids = [m for m in model_ids if m not in hidden]
             chat_url = build_chat_url(base, auth_type)
             category = _classify_endpoint(base)
             curated_key = _match_provider_curated(base, provider)
 
             if model_ids:
-                curated, extra = _curate_models(model_ids, curated_key)
+                if auth_type in ("copilot_oauth", "codex_oauth"):
+                    # Provider already returns its catalog; avoid OpenAI-style
+                    # prefix curation (breaks on *.githubcopilot.com hosts).
+                    curated, extra = list(model_ids), []
+                else:
+                    curated, extra = _curate_models(model_ids, curated_key)
                 items.append({
                     "host": "custom",
                     "port": 0,
@@ -829,6 +908,7 @@ def setup_model_routes(model_discovery):
                         all_models = json.loads(r.cached_models)
                     except Exception:
                         pass
+                all_models = _display_models_for_endpoint(r, all_models)
                 hidden = set()
                 if r.hidden_models:
                     try:
@@ -1011,13 +1091,14 @@ def setup_model_routes(model_discovery):
                 ep_obj = db2.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
                 if ep_obj:
                     ep_obj.hidden_models = json.dumps(failed) if failed else None
-                    ep_obj.cached_models = json.dumps(all_models) if all_models else None
+                    catalog = _display_models_for_endpoint(ep_obj, all_models) if all_models else []
+                    ep_obj.cached_models = json.dumps(catalog) if catalog else None
                     db2.commit()
             finally:
                 db2.close()
             _invalidate_models_cache()
 
-            yield f"data: {json.dumps({'type': 'probe_done', 'total': len(all_models), 'ok': ok_count, 'hidden': len(failed)})}\n\n"
+            yield f"data: {json.dumps({'type': 'probe_done', 'total': len(chat_models), 'ok': ok_count, 'hidden': len(failed)})}\n\n"
 
         return StreamingResponse(_stream(), media_type="text/event-stream")
 
@@ -1036,16 +1117,29 @@ def setup_model_routes(model_discovery):
                     hidden = set(json.loads(ep.hidden_models))
                 except Exception:
                     pass
-            # Try live probe, fall back to cached
-            all_models = _probe_endpoint(ep.base_url, ep.api_key, timeout=3)
+            auth_type = getattr(ep, "auth_type", None) or "api_key"
+            # Try live probe, fall back to cached (OAuth requires auth_type + ep_id)
+            all_models = _probe_endpoint(
+                ep.base_url, ep.api_key, timeout=3, auth_type=auth_type, ep_id=ep_id,
+            )
             if all_models:
+                all_models = _display_models_for_endpoint(ep, all_models)
                 ep.cached_models = json.dumps(all_models)
                 db.commit()
             elif ep.cached_models:
                 try:
-                    all_models = json.loads(ep.cached_models)
+                    all_models = _display_models_for_endpoint(
+                        ep, json.loads(ep.cached_models),
+                    )
                 except Exception:
-                    pass
+                    all_models = []
+            else:
+                all_models = _display_models_for_endpoint(ep, None)
+            prev_hidden = set(hidden)
+            hidden = _oauth_hidden_models(ep, hidden, all_models)
+            if hidden != prev_hidden:
+                ep.hidden_models = json.dumps(sorted(hidden)) if hidden else None
+                db.commit()
             return [
                 {"id": m, "display": m.split("/")[-1], "is_hidden": m in hidden}
                 for m in all_models

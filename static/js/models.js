@@ -175,7 +175,7 @@ export async function refreshModels(force = false) {
     box.appendChild(_loadingSpinner.createElement());
     _loadingSpinner.start();
     try {
-      const res = await fetch(`${API_BASE}/api/models`);
+      const res = await fetch(`${API_BASE}/api/models?refresh=true`);
       const data = await res.json();
       _lastFetchTime = Date.now();
       _cachedItems = data.items || [];

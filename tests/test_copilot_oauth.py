@@ -41,6 +41,43 @@ def test_copilot_build_headers():
     assert "X-GitHub-Api-Version" not in h
 
 
+def test_filter_to_curated_chat_models_returns_catalog():
+    from src.oauth_providers.copilot.provider import (
+        CURATED_MODELS,
+        filter_to_curated_chat_models,
+        is_non_chat_copilot_model,
+    )
+
+    assert is_non_chat_copilot_model("text-embedding-3-small")
+    assert is_non_chat_copilot_model("trajectory-compaction")
+    assert filter_to_curated_chat_models(
+        ["gpt-4o-2024-11-20", "text-embedding-3-small", "claude-opus-4.7"],
+    ) == list(CURATED_MODELS)
+
+
+@patch("src.oauth_providers.copilot.provider.httpx.get")
+def test_list_models_returns_curated_only(mock_get):
+    from src.oauth_providers.copilot.provider import CURATED_MODELS
+
+    mock_resp = MagicMock()
+    mock_resp.is_success = True
+    mock_resp.json.return_value = {
+        "data": [
+            {"id": "gpt-4o-2024-05-13"},
+            {"id": "text-embedding-3-small"},
+            {"id": "gpt-4.1"},
+        ]
+    }
+    mock_get.return_value = mock_resp
+    ep = MagicMock()
+    ep.id = "ep1"
+    ep.base_url = "https://api.githubcopilot.com"
+
+    with patch("src.oauth_providers.copilot.provider.ensure_valid_tokens", return_value={"access": "tok"}):
+        models = copilot_provider.list_models(ep)
+    assert models == list(CURATED_MODELS)
+
+
 @patch("src.oauth_providers.copilot.provider.httpx.get")
 def test_complete_device_login(mock_get):
     copilot_resp = MagicMock()

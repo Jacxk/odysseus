@@ -45,6 +45,35 @@ CURATED_MODELS = [
     "gemini-2.0-flash",
 ]
 
+# Non-chat Copilot API ids we never surface in the picker.
+_NON_CHAT_SUBSTRINGS = (
+    "text-embedding",
+    "embedding",
+    "trajectory-compaction",
+    "oswe-vscode",
+)
+
+
+def is_non_chat_copilot_model(model_id: str) -> bool:
+    mid = (model_id or "").lower()
+    for substr in _NON_CHAT_SUBSTRINGS:
+        if substr in mid:
+            return True
+    return False
+
+
+def _api_id_matches_curated_entry(api_id: str, entry: str) -> bool:
+    """Match canonical id or dated snapshot (gpt-4o-2024-…), not gpt-4o → gpt-4."""
+    if api_id == entry:
+        return True
+    return api_id.startswith(entry + "-")
+
+
+def filter_to_curated_chat_models(api_ids: Optional[List[str]] = None) -> List[str]:
+    """Return canonical curated chat models for UI (not the raw /models API dump)."""
+    del api_ids  # API ids are used for probes only; picker/admin use this catalog.
+    return list(CURATED_MODELS)
+
 
 def _github_user_headers(token: str) -> Dict[str, str]:
     return {
@@ -201,29 +230,32 @@ class CopilotOAuthProvider:
         base = (base_url or BASE_URL).rstrip("/")
         return f"{base}/chat/completions"
 
+    def _fetch_api_model_ids(self, ep) -> Optional[List[str]]:
+        tokens = ensure_valid_tokens(ep.id)
+        headers = self.build_headers(tokens)
+        api_base = self._api_base(tokens, ep.base_url)
+        r = httpx.get(f"{api_base.rstrip('/')}/models", headers=headers, timeout=20)
+        if not r.is_success:
+            return None
+        data = r.json()
+        ids: List[str] = []
+        for item in data.get("data") or data.get("models") or []:
+            if isinstance(item, dict):
+                mid = item.get("id") or item.get("name")
+                if mid:
+                    ids.append(str(mid))
+            elif isinstance(item, str):
+                ids.append(item)
+        return ids or None
+
     def list_models(self, ep) -> List[str]:
         if ep is None:
             return list(CURATED_MODELS)
         try:
-            tokens = ensure_valid_tokens(ep.id)
-            headers = self.build_headers(tokens)
-            api_base = self._api_base(tokens, ep.base_url)
-            r = httpx.get(f"{api_base.rstrip('/')}/models", headers=headers, timeout=20)
-            if r.is_success:
-                data = r.json()
-                ids: List[str] = []
-                for item in data.get("data") or data.get("models") or []:
-                    if isinstance(item, dict):
-                        mid = item.get("id") or item.get("name")
-                        if mid:
-                            ids.append(str(mid))
-                    elif isinstance(item, str):
-                        ids.append(item)
-                if ids:
-                    return ids
+            api_ids = self._fetch_api_model_ids(ep)
+            return filter_to_curated_chat_models(api_ids)
         except Exception:
-            pass
-        return list(CURATED_MODELS)
+            return list(CURATED_MODELS)
 
     def probe_model(self, ep_id: str, model_id: str, timeout: int = 15) -> dict:
         import time as _time
@@ -251,25 +283,19 @@ class CopilotOAuthProvider:
             return {"status": "error", "error": str(e)}
 
     def is_chat_model(self, model_id: str) -> Optional[bool]:
-        return True
+        if is_non_chat_copilot_model(model_id):
+            return False
+        if model_id in CURATED_MODELS:
+            return True
+        return None
 
     def on_connected(self, ep_id: str) -> None:
-        from core.database import SessionLocal, ModelEndpoint
-        from routes.model_routes import invalidate_models_cache
+        from routes.model_routes import invalidate_models_cache, save_oauth_endpoint_models
 
         ep = get_endpoint(ep_id)
         models = self.list_models(ep) if ep else list(CURATED_MODELS)
         tokens = load_tokens(ep) if ep else None
-        db = SessionLocal()
-        try:
-            row = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
-            if row:
-                row.cached_models = json.dumps(models)
-                if tokens and tokens.get("api_base"):
-                    row.base_url = tokens["api_base"]
-                db.commit()
-        finally:
-            db.close()
+        save_oauth_endpoint_models(ep_id, models, api_base=tokens.get("api_base") if tokens else None)
         invalidate_models_cache()
 
     def exchange_authorization_code(self, code: str, pkce: Dict[str, str]) -> Dict[str, Any]:

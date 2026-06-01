@@ -151,17 +151,9 @@ class CodexOAuthProvider:
         return True
 
     def on_connected(self, ep_id: str) -> None:
-        from core.database import SessionLocal, ModelEndpoint
-        from routes.model_routes import invalidate_models_cache
+        from routes.model_routes import invalidate_models_cache, save_oauth_endpoint_models
 
-        db = SessionLocal()
-        try:
-            ep = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
-            if ep:
-                ep.cached_models = json.dumps(CURATED_MODELS)
-                db.commit()
-        finally:
-            db.close()
+        save_oauth_endpoint_models(ep_id, list(CURATED_MODELS))
         invalidate_models_cache()
 
     def exchange_authorization_code(self, code: str, pkce: Dict[str, str]) -> Dict[str, Any]:
