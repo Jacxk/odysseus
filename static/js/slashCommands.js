@@ -49,13 +49,14 @@ const SETUP_PROVIDER_URLS = {
   deepseek: { name: 'DeepSeek', url: 'https://api.deepseek.com/v1' },
   openai: { name: 'OpenAI', url: 'https://api.openai.com/v1' },
   openrouter: { name: 'OpenRouter', url: 'https://openrouter.ai/api/v1' },
+  ollama: { name: 'Ollama Cloud', url: 'https://ollama.com/api' },
   xai: { name: 'xAI', url: 'https://api.x.ai/v1' },
   anthropic: { name: 'Anthropic', url: 'https://api.anthropic.com/v1' },
   groq: { name: 'Groq', url: 'https://api.groq.com/openai/v1' },
   gemini: { name: 'Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai' },
   google: { name: 'Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai' },
 };
-const SETUP_PROVIDER_NAMES = ['deepseek', 'openai', 'openrouter', 'xai', 'anthropic', 'groq', 'gemini'];
+const SETUP_PROVIDER_NAMES = ['deepseek', 'openai', 'openrouter', 'ollama', 'xai', 'anthropic', 'groq', 'gemini'];
 const SETUP_OAUTH_NAMES = oauthSetup.setupOAuthAliasesForGuide();
 const SETUP_ALL_PROVIDER_HINT = [
   ...SETUP_PROVIDER_NAMES,
@@ -75,6 +76,8 @@ function _setupProviderFromInput(input) {
     openai: 'openai',
     chatgpt: 'openai',
     openrouter: 'openrouter',
+    ollama: 'ollama',
+    ollamacloud: 'ollama',
     anthropic: 'anthropic',
     claude: 'anthropic',
     groq: 'groq',
@@ -92,6 +95,7 @@ function _extractSetupProviderCredential(input) {
   const providerAliases = [
     ['deepseek ai', 'deepseek'], ['deepseek', 'deepseek'],
     ['open router', 'openrouter'], ['openrouter', 'openrouter'],
+    ['ollama cloud', 'ollama'], ['ollama', 'ollama'],
     ['open ai', 'openai'], ['openai', 'openai'], ['chatgpt', 'openai'],
     ['codex', 'codex'], ['chatgpt codex', 'codex'], ['chatgptcodex', 'codex'],
     ['copilot', 'copilot'], ['github copilot', 'copilot'], ['github', 'copilot'],
@@ -148,6 +152,24 @@ document.addEventListener('odysseus:oauth-connected', async (e) => {
   const name = d.displayName || d.providerId || 'OAuth';
   await typewriterReply(`Connected ${name}. Pick a model from the header menu and start chatting.`);
 });
+
+function _normalizeSetupBaseUrl(raw) {
+  let u = (raw || '').trim();
+  u = u.replace(/^https?:\/(?!\/)/, m => m + '/');
+  u = u.replace(/^htp:/, 'http:').replace(/^htps:/, 'https:');
+  if (!/^https?:\/\//i.test(u)) u = 'http://' + u;
+  u = u.replace(/\/+$/, '');
+  u = u.replace(/\/v1\/(models|chat\/completions|completions|messages)\/?$/i, '/v1');
+  u = u.replace(/\/(models|chat\/completions|completions|v1\/messages)\/?$/i, '');
+  u = u.replace(/\/v1\/v1$/i, '/v1');
+  if (!u.includes('api.') && !u.includes('openrouter') && !u.endsWith('/v1')) {
+    try {
+      const parsed = new URL(u);
+      if (!parsed.pathname || parsed.pathname === '/') u += '/v1';
+    } catch (_) {}
+  }
+  return u;
+}
 
 function _clearSetupGuideMessages() {
   Storage.remove('odysseus-setup-guide-messages');
@@ -527,8 +549,13 @@ function detectProvider(input) {
     for (const suffix of ['/models', '/chat/completions', '/completions', '/v1/messages']) {
       if (url.endsWith(suffix)) url = url.slice(0, -suffix.length).replace(/\/+$/, '');
     }
+    url = url.replace(/\/api\/(chat|tags|generate)\/?$/i, '/api');
+    try {
+      const parsed = new URL(url);
+      if (parsed.hostname.endsWith('ollama.com')) url = 'https://ollama.com/api';
+    } catch(e) {}
     // Add /v1 if bare host:port
-    if (/^https?:\/\/[^/]+$/.test(url) && !url.includes('api.')) url += '/v1';
+    if (/^https?:\/\/[^/]+$/.test(url) && !url.includes('api.') && !url.includes('ollama.com')) url += '/v1';
     return { base_url: url, api_key: '', name: '' };
   }
   // Known key patterns
@@ -544,6 +571,13 @@ function detectProvider(input) {
     return { ambiguous: true, api_key: input };
   }
   return null;
+}
+
+function setupChatUrlForEndpoint(detected) {
+  const base = (detected.base_url || '').replace(/\/+$/, '');
+  if (detected.name === 'Anthropic') return base.replace(/\/v1$/, '') + '/v1/messages';
+  if (base.includes('ollama.com')) return 'https://ollama.com/api/chat';
+  return base + '/chat/completions';
 }
 
 async function connectDetectedSetupEndpoint(detected) {
@@ -594,7 +628,7 @@ async function connectDetectedSetupEndpoint(detected) {
       await typewriterReply(`Found ${count} model${count > 1 ? 's' : ''} on ${providerLabel}. Starting a chat...`);
       if (modelsModule) await modelsModule.refreshModels(true);
       const firstModel = data.models[0];
-      const chatUrl = detected.base_url + (detected.name === 'Anthropic' ? '/v1/messages' : '/chat/completions');
+      const chatUrl = setupChatUrlForEndpoint(detected);
       if (sessionModule) {
         await sessionModule.createDirectChat(chatUrl, firstModel, data.id);
       }
@@ -884,7 +918,7 @@ async function _cmdSessionNew(args, ctx) {
     } catch (e) { /* ignore */ }
   }
   if (!endpointUrl || !model) {
-    slashReply('No model available — pick one from the sidebar or run <code>/setup</code> to configure an endpoint');
+    slashReply('No model available — open the model picker and use the <code>+</code> button to add a model endpoint.');
     return true;
   }
 
@@ -4729,15 +4763,39 @@ function _clearSetupCommandInput() {
 async function _cmdSetup(args, ctx) {
   _hideWelcomeScreen();
   _clearSetupCommandInput();
+  const topic = (args[0] || '').trim().toLowerCase();
+  const topicArgs = args.slice(1);
+  const provider = _setupProviderFromInput(topic);
+  if (provider) {
+    _clearSetupGuideMessages();
+    const credential = topicArgs.join(' ').trim();
+    if (credential) {
+      await connectDetectedSetupEndpoint({ base_url: provider.url, api_key: credential, name: provider.name });
+    } else {
+      pendingSetupProvider = provider;
+      setupMode = 'endpoint-key-for-provider';
+      await _setupReply(`Paste your ${provider.name} API key.`);
+    }
+    return true;
+  }
+  if (topic === 'local') {
+    _clearSetupGuideMessages();
+    const rawUrl = topicArgs.join(' ').trim();
+    if (rawUrl) {
+      const normalized = _normalizeSetupBaseUrl(rawUrl);
+      await connectDetectedSetupEndpoint({ base_url: normalized, api_key: '', name: 'Local' });
+    } else {
+      setupMode = 'endpoint-provider-first';
+      await _setupReply('Paste your local endpoint URL, for example http://100.x.x.x:11434/v1.');
+    }
+    return true;
+  }
 
   // Check if models are already configured
   const modelsBox = document.getElementById('models');
   const hasModels = modelsBox && modelsBox.querySelector('.models-row');
 
   if (hasModels) {
-    const topic = (args[0] || '').trim().toLowerCase();
-    const topicArgs = args.slice(1);
-
     if (!topic) {
       _clearSetupGuideMessages();
       return _showSetupEndpointGuide();
@@ -5451,9 +5509,9 @@ const COMMANDS = {
   setup: {
     alias: ['su', 'seutp'],
     category: 'Getting started',
-    help: 'Quick endpoint setup wizard',
+    help: 'Add local or API model endpoints',
     handler: _cmdSetup,
-    usage: '/setup'
+    usage: '/setup local URL  ·  /setup groq KEY  ·  /setup endpoint'
   },
   demo: {
     alias: ['tour'],
